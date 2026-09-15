@@ -46,34 +46,3 @@ config.local.*
 .idea/
 .DS_Store
 Thumbs.db
-
-# Local-only or nonportable sources pending explicit sanitization or conversion
-/2Q_spectroscopy.py
-/ADC_saturation.py
-/Charge parity switching rate.py
-/Coherece_monitor.py
-/Experiment_setup.py
-/Experiment_setup_AS_5Q4C.py
-/Experiment_setup_AS_DR2.py
-/Experiment_setup_AS_DR3.py
-/Experiment_setup_AS_DR4.py
-/Experiment_setup_AS_Kelab.py
-/Experiment_setup_AS_XLD.py
-/Experiment_setup_NCU.py
-/Experiment_setup_NCU_2.py
-/Flux_crosstalk.py
-/Gate_optimization.py
-/Hardware_setting.py
-/iSwap_calibration.py
-/Multiplex single shot.py
-/Noise calibration.py
-/Old_fluxdep.py
-/Readout_optimization.py
-/Recover_experiment.py
-/Retrieve data PA alignment.py
-/Save.py
-/Second_excited_state.py
-/Spectroscopy.py
-/Timedomain.py
-/Visualized_library.py
-/Z_gate_optimization.py
