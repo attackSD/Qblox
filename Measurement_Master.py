@@ -110,6 +110,101 @@ def readout_drive_envelope(
     raise ValueError("pulse_type must be Square, Gaussian, Smooth_Square, or DRACHMA.")
 
 
+def readout_schedule_envelope(
+    time: np.ndarray,
+    amplitude: float,
+    pulse_duration: float,
+    pulse_type: str = "Square",
+    pulse_shape_info: dict[str, Any] | None = None,
+) -> np.ndarray:
+    """Return the digital envelope represented by ``Stark_pulse``.
+
+    This is a schedule-equivalent diagnostic helper, not an analogue output
+    measurement. It mirrors ``Pulse_schedule_library.Stark_pulse``: Quantify's
+    Gaussian pulse uses its duration/4 width, while Smooth_Square uses the
+    schedule's tanh edges.
+    """
+    time = np.asarray(time, dtype=float)
+    pulse_duration = _require_positive("pulse_duration", pulse_duration)
+    amplitude = float(amplitude)
+    if not np.isfinite(amplitude):
+        raise ValueError(f"amplitude must be finite; got {amplitude!r}.")
+    pulse_shape_info = {} if pulse_shape_info is None else pulse_shape_info
+    pulse_type = str(pulse_type)
+    in_pulse = (time >= 0) & (time < pulse_duration)
+
+    if pulse_type == "Square":
+        return amplitude * in_pulse
+
+    if pulse_type == "Gaussian":
+        sigma = pulse_duration / 4
+        envelope = amplitude * np.exp(-0.5 * ((time - pulse_duration / 2) / sigma) ** 2)
+        return envelope * in_pulse
+
+    if pulse_type == "Smooth_Square":
+        beta = _require_positive("Smooth_Square beta", pulse_shape_info.get("beta", 5))
+        tau_edge = _require_positive(
+            "Smooth_Square tau_edge", pulse_shape_info.get("tau_edge", 8e-9)
+        )
+        envelope = 0.5 * amplitude * (
+            np.tanh(beta * (time - tau_edge) / tau_edge)
+            - np.tanh(beta * (time - (pulse_duration - tau_edge)) / tau_edge)
+        )
+        return envelope * in_pulse
+
+    if pulse_type == "DRACHMA":
+        raise NotImplementedError(
+            "DRACHMA waveform comparison needs the schedule's device-specific "
+            "correction parameters and is not represented by this generic diagnostic."
+        )
+
+    raise ValueError("pulse_type must be Square, Gaussian, Smooth_Square, or DRACHMA.")
+
+
+def readout_pulse_waveform_comparison_data(
+    simulation_result: dict[str, Any],
+    *,
+    Stark_amp: float,
+    Stark_Du: float,
+    actual_pulse_type: str,
+    actual_pulse_shape_info: dict[str, Any] | None,
+    sample_time: float = 1e-9,
+) -> dict[str, Any]:
+    """Collect schedule-equivalent and exact simulated envelopes for plotting."""
+    if "trajectory" not in simulation_result:
+        raise KeyError("simulation_result needs trajectory for waveform comparison.")
+    trajectory = simulation_result["trajectory"]
+    for key in ("time", "envelope"):
+        if key not in trajectory:
+            raise KeyError(f"simulation_result trajectory needs {key!r} for waveform comparison.")
+
+    pulse_duration = _require_positive("Stark_Du", Stark_Du)
+    sample_time = _require_positive("sample_time", sample_time)
+    actual_time = np.arange(0, pulse_duration, sample_time)
+    actual_envelope = readout_schedule_envelope(
+        time=actual_time,
+        amplitude=Stark_amp,
+        pulse_duration=pulse_duration,
+        pulse_type=actual_pulse_type,
+        pulse_shape_info=actual_pulse_shape_info,
+    )
+    simulation_time = np.asarray(trajectory["time"], dtype=float)
+    simulation_envelope = np.asarray(trajectory["envelope"], dtype=float)
+    if simulation_time.shape != simulation_envelope.shape:
+        raise ValueError("simulation trajectory time and envelope must have the same shape.")
+
+    return {
+        "actual_time": actual_time,
+        "actual_envelope": actual_envelope,
+        "simulation_time": simulation_time,
+        "simulation_envelope": simulation_envelope,
+        "Stark_amp": float(Stark_amp),
+        "Stark_Du": pulse_duration,
+        "actual_pulse_type": actual_pulse_type,
+        "actual_pulse_shape_info": actual_pulse_shape_info,
+    }
+
+
 def simulate_readout_photon_dynamics(
     *,
     amplitude: float,
@@ -2815,6 +2910,15 @@ class Visualize():
                     pass
                 else:
                     fig.savefig(Save_graph_path+"Readout_photon_simulation_validation"+'_'+id+'.png', pad_inches=0.1, bbox_inches='tight', format='png',dpi=1000)
+            return fig,axis
+
+        def Readout_photon_validation_waveform(self,waveform_comparison,Save,Save_graph_path,id):
+            fig,axis= Readout_pulse_waveform_comparison_plot(waveform_comparison)
+            if Save:
+                if id ==None:
+                    pass
+                else:
+                    fig.savefig(Save_graph_path+"Readout_pulse_validation_waveform"+'_'+id+'.png', pad_inches=0.1, bbox_inches='tight', format='png',dpi=1000)
             return fig,axis
 
 

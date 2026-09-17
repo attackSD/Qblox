@@ -96,6 +96,39 @@ def _load_photon_validation_visualizer(plot_calls):
     return namespace["Readout_photon_validation"]
 
 
+def _load_waveform_comparison_data():
+    tree = _source_tree(MEASUREMENT_MASTER)
+    function_names = (
+        "_require_positive",
+        "readout_schedule_envelope",
+        "readout_pulse_waveform_comparison_data",
+    )
+    functions = [_find_function(tree, name) for name in function_names]
+    namespace = {"np": np, "Any": object}
+    exec(
+        compile(ast.Module(body=functions, type_ignores=[]), str(MEASUREMENT_MASTER), "exec"),
+        namespace,
+    )
+    return namespace["readout_pulse_waveform_comparison_data"]
+
+
+def _load_waveform_comparison_visualizer(plot_calls):
+    tree = _source_tree(MEASUREMENT_MASTER)
+    method = _find_method(tree, "Visualize", "Readout_photon_validation_waveform")
+
+    def plot_stub(waveform_comparison):
+        figure = _FakeFigure()
+        plot_calls.append((waveform_comparison, figure))
+        return figure, object()
+
+    namespace = {"Readout_pulse_waveform_comparison_plot": plot_stub}
+    exec(
+        compile(ast.Module(body=[method], type_ignores=[]), str(MEASUREMENT_MASTER), "exec"),
+        namespace,
+    )
+    return namespace["Readout_photon_validation_waveform"]
+
+
 class _FakeFigure:
     def __init__(self):
         self.savefig_calls = []
@@ -478,6 +511,10 @@ class TestReadoutPhotonValidationComposition(unittest.TestCase):
         self.assertIn("pulse_type=photon_validation_calibration['actual_pulse_type']", validation_source)
         self.assertIn("pulse_shape_info=photon_validation_calibration['actual_pulse_shape_info']", validation_source)
         self.assertIn("Visualize().Readout_photon_validation(", validation_source)
+        self.assertIn("readout_pulse_waveform_comparison_data(", validation_source)
+        self.assertIn("actual_pulse_type=photon_validation_calibration['actual_pulse_type']", validation_source)
+        self.assertIn("actual_pulse_shape_info=photon_validation_calibration['actual_pulse_shape_info']", validation_source)
+        self.assertIn("Visualize().Readout_photon_validation_waveform(", validation_source)
         self.assertNotIn("savefig", validation_source)
         self.assertNotIn("plt.show()", validation_source)
 
@@ -512,6 +549,47 @@ class TestReadoutPhotonValidationVisualizer(unittest.TestCase):
         plot = _find_function(tree, "Readout_photon_evolution_plot")
 
         self.assertIn("plt.show()", ast.get_source_segment(source, plot))
+
+    def test_waveform_visualizer_delegates_plot_and_uses_standard_optional_save(self):
+        plot_calls = []
+        visualize = _load_waveform_comparison_visualizer(plot_calls)
+        comparison = {"actual_pulse_type": "Gaussian"}
+
+        visualize(object(), comparison, True, "graphs/", "run-id")
+
+        self.assertEqual(plot_calls[0][0], comparison)
+        save_args, save_kwargs = plot_calls[0][1].savefig_calls[0]
+        self.assertEqual(save_args[0], "graphs/Readout_pulse_validation_waveform_run-id.png")
+        self.assertEqual(save_kwargs["dpi"], 1000)
+
+
+class TestReadoutPulseWaveformComparison(unittest.TestCase):
+    def test_comparison_uses_schedule_metadata_and_exact_simulation_envelope(self):
+        comparison_data = _load_waveform_comparison_data()
+        simulation_envelope = np.asarray([0.0, 0.25, 0.75, 0.0])
+        simulation_time = np.asarray([0.0, 1e-9, 2e-9, 3e-9])
+        simulation_result = {
+            "trajectory": {"time": simulation_time, "envelope": simulation_envelope}
+        }
+        shape_info = {"beta": 3, "tau_edge": 1e-9}
+
+        comparison = comparison_data(
+            simulation_result,
+            Stark_amp=0.4,
+            Stark_Du=3e-9,
+            actual_pulse_type="Smooth_Square",
+            actual_pulse_shape_info=shape_info,
+            sample_time=1e-9,
+        )
+
+        self.assertEqual(comparison["actual_pulse_type"], "Smooth_Square")
+        self.assertEqual(comparison["actual_pulse_shape_info"], shape_info)
+        self.assertEqual(comparison["Stark_amp"], 0.4)
+        self.assertEqual(comparison["Stark_Du"], 3e-9)
+        np.testing.assert_array_equal(comparison["simulation_time"], simulation_time)
+        np.testing.assert_array_equal(comparison["simulation_envelope"], simulation_envelope)
+        self.assertEqual(comparison["actual_time"].size, 3)
+        self.assertGreater(comparison["actual_envelope"][1], comparison["actual_envelope"][0])
 
 
 class TestSingleResonatorPhotonSimulation(unittest.TestCase):

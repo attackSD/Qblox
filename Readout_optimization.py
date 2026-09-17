@@ -1208,6 +1208,17 @@ Visualize().Readout_photon_validation(photon_validation_result,
                                       Save_figure,
                                       Save_graph_path,
                                       id_rpsh)
+photon_validation_waveform=readout_pulse_waveform_comparison_data(
+    photon_validation_result,
+    Stark_amp=float(Raw_data_rpsh.add_kwargs['Stark_amp']),
+    Stark_Du=float(Raw_data_rpsh.add_kwargs['Stark_Du']),
+    actual_pulse_type=photon_validation_calibration['actual_pulse_type'],
+    actual_pulse_shape_info=photon_validation_calibration['actual_pulse_shape_info'],
+)
+Visualize().Readout_photon_validation_waveform(photon_validation_waveform,
+                                               Save_figure,
+                                               Save_graph_path,
+                                               id_rpsh)
 
 
 #%% QND_fidelity -------------------------------------------------------------------------------------------------------------------------

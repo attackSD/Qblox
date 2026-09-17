@@ -5641,3 +5641,42 @@ def Readout_photon_evolution_plot(simulation_result,Photon_simulation_args,Exper
     axis.legend(loc='best',fontsize=8)
     plt.show()
     return fig,axis
+
+
+def Readout_pulse_waveform_comparison_plot(waveform_comparison):
+    """Overlay the recorded schedule-equivalent pulse with the simulator envelope."""
+    required_keys=(
+        'actual_time','actual_envelope','simulation_time','simulation_envelope',
+        'Stark_amp','Stark_Du','actual_pulse_type',
+    )
+    missing_keys=[key for key in required_keys if key not in waveform_comparison]
+    if missing_keys:
+        raise KeyError('waveform_comparison is missing: '+', '.join(missing_keys))
+
+    actual_time=np.asarray(waveform_comparison['actual_time'],dtype=float)
+    actual_envelope=np.asarray(waveform_comparison['actual_envelope'],dtype=float)
+    simulation_time=np.asarray(waveform_comparison['simulation_time'],dtype=float)
+    simulation_envelope=np.asarray(waveform_comparison['simulation_envelope'],dtype=float)
+    if actual_time.shape != actual_envelope.shape:
+        raise ValueError('actual waveform time and envelope must have the same shape.')
+    if simulation_time.shape != simulation_envelope.shape:
+        raise ValueError('simulation waveform time and envelope must have the same shape.')
+
+    fig,axis=plt.subplots(figsize=(8,4.8),dpi=150,constrained_layout=True)
+    axis.plot(actual_time*1e9,actual_envelope,color='tab:blue',lw=2.2,
+              label='Pulse-shaping waveform (schedule-equivalent)')
+    axis.plot(simulation_time*1e9,simulation_envelope,color='tab:orange',lw=2.0,
+              linestyle='--',label='Photon-simulation waveform')
+    axis.axvline(float(waveform_comparison['Stark_Du'])*1e9,color='black',
+                 linestyle=':',lw=1.4,label='Pulse end')
+    axis.set_xlabel('Time [ns]')
+    axis.set_ylabel('Dimensionless waveform amplitude')
+    axis.set_title('Readout pulse waveform: %s, R_amp = %.4g, duration = %.0f ns' %(
+        waveform_comparison['actual_pulse_type'],
+        waveform_comparison['Stark_amp'],
+        float(waveform_comparison['Stark_Du'])*1e9,
+    ))
+    axis.grid(alpha=0.35,linestyle='--')
+    axis.legend(loc='best',fontsize=8)
+    plt.show()
+    return fig,axis
