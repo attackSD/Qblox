@@ -503,14 +503,16 @@ def Readout_photon_parameters_from_ac_stark(
     R_F: float,
     circuit_scheme: str = "Notch_type",
 ) -> dict[str, float | str]:
-    """Convert existing Notch-type AC-Stark calibration into model parameters.
+    """Convert a single-resonator Notch-type AC-Stark calibration into model parameters.
 
     ``R_amp`` and the AC-Stark ``Stark_amp`` must have the same Qblox waveform
     amplitude convention.  The conversion follows the existing AC-Stark
     ``n_predict`` equation and does not contact hardware.
     """
     if circuit_scheme != "Notch_type":
-        raise NotImplementedError("Purcell_filter needs its full two-mode drive model.")
+        raise NotImplementedError(
+            "Only the current device's single-resonator Notch_type photon model is supported."
+        )
     required_keys = ("kc", "ki", "X_eff", "wiring_att")
     missing_keys = [key for key in required_keys if key not in Ac_info]
     if missing_keys:
@@ -528,6 +530,61 @@ def Readout_photon_parameters_from_ac_stark(
         "delta_ge": 2 * np.pi * float(Ac_info["X_eff"]),
         "drive_scale": drive_scale,
         "frequency_unit": "rad/s",
+    }
+
+
+def resolve_readout_pulse_shaping_photon_calibration(raw_data, exper_config, anal_config):
+    """Resolve the waveform and exact stored AC-Stark calibration for validation.
+
+    ``Readout_pulse_shaping`` can override its leading Stark/readout drive, so
+    photon validation must use the waveform metadata recorded in ``add_kwargs``
+    and never substitute calibration from another pulse type.
+    """
+    q = raw_data.meas_q
+    readout_data = exper_config.Readout_data
+    default_pulse_type = readout_data.pulse_type[q]
+    default_pulse_shape_info = readout_data.pulse_shape_info[q]
+    add_kwargs = getattr(raw_data, "add_kwargs", {}) or {}
+    requested_pulse_type = add_kwargs.get("Stark_pulse_type")
+    requested_pulse_shape_info = add_kwargs.get("Stark_pulse_shape_info")
+    pulse_type = default_pulse_type if requested_pulse_type is None else requested_pulse_type
+    pulse_shape_info = (
+        default_pulse_shape_info
+        if requested_pulse_shape_info is None
+        else requested_pulse_shape_info
+    )
+
+    ac_stark_by_qubit = getattr(anal_config.Readout_data, "ac_Stark", {})
+    if q not in ac_stark_by_qubit:
+        raise KeyError(
+            f"Missing AC-Stark calibration for qubit {q!r}, requested pulse type {pulse_type!r}. "
+            "Run and store the matching AC-Stark calibration first."
+        )
+    ac_stark_by_pulse_type = ac_stark_by_qubit[q]
+    if pulse_type not in ac_stark_by_pulse_type:
+        available_pulse_types = sorted(ac_stark_by_pulse_type)
+        raise KeyError(
+            f"Missing matching AC-Stark calibration for qubit {q!r}, requested pulse type {pulse_type!r}. "
+            "Run and store the matching AC-Stark calibration first. "
+            f"Available pulse types: {available_pulse_types}."
+        )
+
+    ac_info = ac_stark_by_pulse_type[pulse_type]
+    required_keys = ("kc", "ki", "X_eff", "wiring_att", "f_eff_bare", "f01_bare")
+    missing_keys = [key for key in required_keys if key not in ac_info]
+    if missing_keys:
+        raise KeyError(
+            f"AC-Stark calibration for qubit {q!r}, requested pulse type {pulse_type!r} "
+            f"is missing required fields: {', '.join(missing_keys)}. "
+            "Run and store the matching AC-Stark calibration first."
+        )
+
+    return {
+        "q": q,
+        "pulse_type": pulse_type,
+        "pulse_shape_info": pulse_shape_info,
+        "ac_info": ac_info,
+        "f_eff_bare": ac_info["f_eff_bare"],
     }
 
 

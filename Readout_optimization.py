@@ -1157,31 +1157,51 @@ Raw_data_collect_rpsfo, Process_data_rpsfo, id_rpsfo= Readout_pulse_shape_full_o
 
 #%% Plot data: simulated photon evolution versus pulse-shaping experiment
 
-# This validation uses the existing Readout_pulse_shaping spectroscopy data.
-# The experiment must use the same readout amplitude, pulse duration, pulse
-# shape, and AC-Stark calibration as the simulation parameters above.
+# This analysis-only validation uses the single-resonator Notch-type photon
+# model and the existing Readout_pulse_shaping spectroscopy data.  It resolves
+# the recorded leading Stark/readout waveform and its matching stored AC-Stark
+# calibration; it does not issue instrument commands.
 plot_photon_simulation_validation = False
 Save_photon_simulation_validation = True
 photon_validation_time_offset=0 # Add pi_01_Du[q]/2 here if the spectroscopy-pulse centre is the desired time reference.
+# These are comparison thresholds, not photon-model calibration parameters.
+photon_validation_n_th=1
+photon_validation_n_max=40
+photon_validation_time_step=1e-9
 if plot_photon_simulation_validation:
-    required_validation_data=('Raw_data_rpsh','result_rpsh','Ac_info')
+    required_validation_data=('Raw_data_rpsh','result_rpsh')
     missing_validation_data=[name for name in required_validation_data if name not in globals()]
     if missing_validation_data:
-        raise RuntimeError('Run the AC-Stark and Readout_pulse_shaping cells first: '+', '.join(missing_validation_data))
+        raise RuntimeError('Run the Readout_pulse_shaping measurement and analysis cells first: '+', '.join(missing_validation_data))
+    photon_validation_calibration=resolve_readout_pulse_shaping_photon_calibration(Raw_data_rpsh,
+                                                                                     Exper_config,
+                                                                                     Anal_config)
+    photon_validation_parameters=Readout_photon_parameters_from_ac_stark(
+        photon_validation_calibration['ac_info'],
+        R_F=photon_validation_calibration['f_eff_bare'],
+    )
     photon_validation_time=np.asarray(Raw_data_rpsh.second_samples,dtype=float)+photon_validation_time_offset
-    Photon_validation_args=dict(Photon_simulation_args,
+    Photon_validation_args=dict(kappa=photon_validation_parameters['kappa'],
+                                delta_ge=photon_validation_parameters['delta_ge'],
+                                drive_scale=photon_validation_parameters['drive_scale'],
+                                n_max=photon_validation_n_max,
+                                n_th=photon_validation_n_th,
                                 T0=float(np.max(photon_validation_time)),
+                                time_step=photon_validation_time_step,
+                                pulse_type=photon_validation_calibration['pulse_type'],
+                                pulse_shape_info=photon_validation_calibration['pulse_shape_info'],
+                                frequency_unit=photon_validation_parameters['frequency_unit'],
                                 store_trajectory=True)
     photon_validation_result=Readout_pulse_shape_photon_filter(float(Raw_data_rpsh.add_kwargs['Stark_amp']),
                                                                  float(Raw_data_rpsh.add_kwargs['Stark_Du']),
                                                                  Photon_validation_args)
     photon_validation_experiment=Analysis_engine().Readout_pulse_shaping_photon_number(result_rpsh,
                                                                                           photon_validation_time,
-                                                                                          Ac_info)
+                                                                                          photon_validation_calibration['ac_info'])
     fig_photon_validation,axis_photon_validation=Readout_photon_evolution_plot(photon_validation_result,
                                                                                   Photon_validation_args,
                                                                                   photon_validation_experiment)
-    if Save_photon_simulation_validation and id_rpsh is not None:
+    if Save_photon_simulation_validation and globals().get('id_rpsh') is not None:
         fig_photon_validation.savefig(Save_graph_path+'Readout_photon_simulation_validation_'+id_rpsh+'.png',
                                       pad_inches=0.1,bbox_inches='tight',format='png',dpi=1000)
 
