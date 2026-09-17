@@ -1159,11 +1159,14 @@ Raw_data_collect_rpsfo, Process_data_rpsfo, id_rpsfo= Readout_pulse_shape_full_o
 
 # This analysis-only validation uses the single-resonator Notch-type photon
 # model and the existing Readout_pulse_shaping spectroscopy data.  It resolves
-# the recorded leading Stark/readout waveform and its matching stored AC-Stark
-# calibration; it does not issue instrument commands.
+# the recorded leading Stark/readout waveform and an explicitly selected
+# stored AC-Stark device/readout-chain calibration; it does not issue instrument commands.
 plot_photon_simulation_validation = False
 Save_photon_simulation_validation = True
 photon_validation_time_offset=0 # Add pi_01_Du[q]/2 here if the spectroscopy-pulse centre is the desired time reference.
+# This source may differ from the recorded Stark pulse waveform.  Set None to
+# use the configured readout pulse type deterministically.
+photon_validation_calibration_pulse_type = "Smooth_Square"
 # These are comparison thresholds, not photon-model calibration parameters.
 photon_validation_n_th=1
 photon_validation_n_max=40
@@ -1175,7 +1178,8 @@ if plot_photon_simulation_validation:
         raise RuntimeError('Run the Readout_pulse_shaping measurement and analysis cells first: '+', '.join(missing_validation_data))
     photon_validation_calibration=resolve_readout_pulse_shaping_photon_calibration(Raw_data_rpsh,
                                                                                      Exper_config,
-                                                                                     Anal_config)
+                                                                                     Anal_config,
+                                                                                     calibration_pulse_type=photon_validation_calibration_pulse_type)
     photon_validation_parameters=Readout_photon_parameters_from_ac_stark(
         photon_validation_calibration['ac_info'],
         R_F=photon_validation_calibration['f_eff_bare'],
@@ -1188,8 +1192,8 @@ if plot_photon_simulation_validation:
                                 n_th=photon_validation_n_th,
                                 T0=float(np.max(photon_validation_time)),
                                 time_step=photon_validation_time_step,
-                                pulse_type=photon_validation_calibration['pulse_type'],
-                                pulse_shape_info=photon_validation_calibration['pulse_shape_info'],
+                                pulse_type=photon_validation_calibration['actual_pulse_type'],
+                                pulse_shape_info=photon_validation_calibration['actual_pulse_shape_info'],
                                 frequency_unit=photon_validation_parameters['frequency_unit'],
                                 store_trajectory=True)
     photon_validation_result=Readout_pulse_shape_photon_filter(float(Raw_data_rpsh.add_kwargs['Stark_amp']),

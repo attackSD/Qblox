@@ -533,12 +533,15 @@ def Readout_photon_parameters_from_ac_stark(
     }
 
 
-def resolve_readout_pulse_shaping_photon_calibration(raw_data, exper_config, anal_config):
-    """Resolve the waveform and exact stored AC-Stark calibration for validation.
+def resolve_readout_pulse_shaping_photon_calibration(
+    raw_data, exper_config, anal_config, calibration_pulse_type=None
+):
+    """Resolve validation waveform and independently selected AC-Stark calibration.
 
     ``Readout_pulse_shaping`` can override its leading Stark/readout drive, so
-    photon validation must use the waveform metadata recorded in ``add_kwargs``
-    and never substitute calibration from another pulse type.
+    photon validation uses the waveform metadata recorded in ``add_kwargs``.
+    The AC-Stark source instead provides device/readout-chain parameters and
+    may be selected independently with ``calibration_pulse_type``.
     """
     q = raw_data.meas_q
     readout_data = exper_config.Readout_data
@@ -547,42 +550,48 @@ def resolve_readout_pulse_shaping_photon_calibration(raw_data, exper_config, ana
     add_kwargs = getattr(raw_data, "add_kwargs", {}) or {}
     requested_pulse_type = add_kwargs.get("Stark_pulse_type")
     requested_pulse_shape_info = add_kwargs.get("Stark_pulse_shape_info")
-    pulse_type = default_pulse_type if requested_pulse_type is None else requested_pulse_type
-    pulse_shape_info = (
+    actual_pulse_type = default_pulse_type if requested_pulse_type is None else requested_pulse_type
+    actual_pulse_shape_info = (
         default_pulse_shape_info
         if requested_pulse_shape_info is None
         else requested_pulse_shape_info
+    )
+    calibration_pulse_type = (
+        default_pulse_type if calibration_pulse_type is None else calibration_pulse_type
     )
 
     ac_stark_by_qubit = getattr(anal_config.Readout_data, "ac_Stark", {})
     if q not in ac_stark_by_qubit:
         raise KeyError(
-            f"Missing AC-Stark calibration for qubit {q!r}, requested pulse type {pulse_type!r}. "
+            f"Missing AC-Stark calibration for qubit {q!r}, requested calibration pulse type "
+            f"{calibration_pulse_type!r}. "
             "Run and store the matching AC-Stark calibration first."
         )
     ac_stark_by_pulse_type = ac_stark_by_qubit[q]
-    if pulse_type not in ac_stark_by_pulse_type:
+    if calibration_pulse_type not in ac_stark_by_pulse_type:
         available_pulse_types = sorted(ac_stark_by_pulse_type)
         raise KeyError(
-            f"Missing matching AC-Stark calibration for qubit {q!r}, requested pulse type {pulse_type!r}. "
-            "Run and store the matching AC-Stark calibration first. "
+            f"Missing AC-Stark calibration for qubit {q!r}, calibration pulse type "
+            f"{calibration_pulse_type!r}; requested AC-Stark calibration was not found. "
+            "Run and store the requested AC-Stark calibration first. "
             f"Available pulse types: {available_pulse_types}."
         )
 
-    ac_info = ac_stark_by_pulse_type[pulse_type]
+    ac_info = ac_stark_by_pulse_type[calibration_pulse_type]
     required_keys = ("kc", "ki", "X_eff", "wiring_att", "f_eff_bare", "f01_bare")
     missing_keys = [key for key in required_keys if key not in ac_info]
     if missing_keys:
         raise KeyError(
-            f"AC-Stark calibration for qubit {q!r}, requested pulse type {pulse_type!r} "
+            f"AC-Stark calibration for qubit {q!r}, calibration pulse type {calibration_pulse_type!r} "
             f"is missing required fields: {', '.join(missing_keys)}. "
             "Run and store the matching AC-Stark calibration first."
         )
 
     return {
         "q": q,
-        "pulse_type": pulse_type,
-        "pulse_shape_info": pulse_shape_info,
+        "actual_pulse_type": actual_pulse_type,
+        "actual_pulse_shape_info": actual_pulse_shape_info,
+        "calibration_pulse_type": calibration_pulse_type,
         "ac_info": ac_info,
         "f_eff_bare": ac_info["f_eff_bare"],
     }

@@ -110,17 +110,23 @@ class TestReadoutPhotonValidationResolver(unittest.TestCase):
         self.resolve_calibration = _load_calibration_resolver()
         self.exper_config, self.anal_config, self.configured_calibration, self.override_calibration = _configs()
 
-    def test_override_uses_matching_stored_calibration_and_shape(self):
+    def test_explicit_calibration_source_is_independent_of_actual_waveform(self):
         raw_data = SimpleNamespace(
             meas_q="q1",
             add_kwargs={"Stark_pulse_type": "Gaussian", "Stark_pulse_shape_info": {"sigma": 12e-9}},
         )
 
-        selection = self.resolve_calibration(raw_data, self.exper_config, self.anal_config)
+        selection = self.resolve_calibration(
+            raw_data,
+            self.exper_config,
+            self.anal_config,
+            calibration_pulse_type="Smooth_Square",
+        )
 
-        self.assertEqual(selection["pulse_type"], "Gaussian")
-        self.assertEqual(selection["pulse_shape_info"], {"sigma": 12e-9})
-        self.assertIs(selection["ac_info"], self.override_calibration)
+        self.assertEqual(selection["actual_pulse_type"], "Gaussian")
+        self.assertEqual(selection["actual_pulse_shape_info"], {"sigma": 12e-9})
+        self.assertEqual(selection["calibration_pulse_type"], "Smooth_Square")
+        self.assertIs(selection["ac_info"], self.configured_calibration)
 
     def test_none_override_uses_configured_waveform_calibration(self):
         raw_data = SimpleNamespace(
@@ -130,8 +136,21 @@ class TestReadoutPhotonValidationResolver(unittest.TestCase):
 
         selection = self.resolve_calibration(raw_data, self.exper_config, self.anal_config)
 
-        self.assertEqual(selection["pulse_type"], "Smooth_Square")
-        self.assertEqual(selection["pulse_shape_info"], {"beta": 5, "tau_edge": 8e-9})
+        self.assertEqual(selection["actual_pulse_type"], "Smooth_Square")
+        self.assertEqual(selection["actual_pulse_shape_info"], {"beta": 5, "tau_edge": 8e-9})
+        self.assertEqual(selection["calibration_pulse_type"], "Smooth_Square")
+        self.assertIs(selection["ac_info"], self.configured_calibration)
+
+    def test_no_explicit_calibration_source_uses_configured_type_not_actual_override(self):
+        raw_data = SimpleNamespace(
+            meas_q="q1",
+            add_kwargs={"Stark_pulse_type": "Gaussian", "Stark_pulse_shape_info": {"sigma": 12e-9}},
+        )
+
+        selection = self.resolve_calibration(raw_data, self.exper_config, self.anal_config)
+
+        self.assertEqual(selection["actual_pulse_type"], "Gaussian")
+        self.assertEqual(selection["calibration_pulse_type"], "Smooth_Square")
         self.assertIs(selection["ac_info"], self.configured_calibration)
 
     def test_shape_override_is_retained_with_configured_pulse_type(self):
@@ -142,17 +161,22 @@ class TestReadoutPhotonValidationResolver(unittest.TestCase):
 
         selection = self.resolve_calibration(raw_data, self.exper_config, self.anal_config)
 
-        self.assertEqual(selection["pulse_type"], "Smooth_Square")
-        self.assertEqual(selection["pulse_shape_info"], {"beta": 3, "tau_edge": 6e-9})
+        self.assertEqual(selection["actual_pulse_type"], "Smooth_Square")
+        self.assertEqual(selection["actual_pulse_shape_info"], {"beta": 3, "tau_edge": 6e-9})
 
-    def test_missing_matching_calibration_fails_without_cross_waveform_fallback(self):
+    def test_missing_explicit_calibration_source_fails_without_cross_waveform_fallback(self):
         raw_data = SimpleNamespace(
             meas_q="q1",
-            add_kwargs={"Stark_pulse_type": "Square", "Stark_pulse_shape_info": {}},
+            add_kwargs={"Stark_pulse_type": "Gaussian", "Stark_pulse_shape_info": {}},
         )
 
-        with self.assertRaisesRegex(KeyError, "q1.*Square.*matching AC-Stark calibration"):
-            self.resolve_calibration(raw_data, self.exper_config, self.anal_config)
+        with self.assertRaisesRegex(KeyError, "q1.*Square.*requested AC-Stark calibration"):
+            self.resolve_calibration(
+                raw_data,
+                self.exper_config,
+                self.anal_config,
+                calibration_pulse_type="Square",
+            )
 
     def test_missing_required_calibration_field_identifies_requested_waveform(self):
         raw_data = SimpleNamespace(
@@ -162,7 +186,12 @@ class TestReadoutPhotonValidationResolver(unittest.TestCase):
         del self.anal_config.Readout_data.ac_Stark["q1"]["Gaussian"]["wiring_att"]
 
         with self.assertRaisesRegex(KeyError, "q1.*Gaussian.*wiring_att.*matching AC-Stark calibration"):
-            self.resolve_calibration(raw_data, self.exper_config, self.anal_config)
+            self.resolve_calibration(
+                raw_data,
+                self.exper_config,
+                self.anal_config,
+                calibration_pulse_type="Gaussian",
+            )
 
 
 class TestReadoutPhotonValidationComposition(unittest.TestCase):
@@ -180,7 +209,10 @@ class TestReadoutPhotonValidationComposition(unittest.TestCase):
 
         self.assertIn("resolve_readout_pulse_shaping_photon_calibration", validation_source)
         self.assertNotIn("Ac_info", validation_source)
-        self.assertIn("pulse_shape_info=photon_validation_calibration['pulse_shape_info']", validation_source)
+        self.assertIn("photon_validation_calibration_pulse_type = \"Smooth_Square\"", source)
+        self.assertIn("calibration_pulse_type=photon_validation_calibration_pulse_type", validation_source)
+        self.assertIn("pulse_type=photon_validation_calibration['actual_pulse_type']", validation_source)
+        self.assertIn("pulse_shape_info=photon_validation_calibration['actual_pulse_shape_info']", validation_source)
         self.assertIn("globals().get('id_rpsh')", validation_source)
 
 
