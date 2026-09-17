@@ -613,8 +613,11 @@ class TestSelectedPulseStepThreeIntegration(unittest.TestCase):
         cell_end = source.index("#%% Plot data: simulated photon evolution", cell_start)
         cell_source = source[cell_start:cell_end]
 
-        self.assertIn("pulse_shaping_run = False", cell_source)
-        self.assertIn("pulse_shaping_pi_pulse_delay_time", cell_source)
+        self.assertIn("pulse_shaping_run = True", cell_source)
+        self.assertIn(
+            'pulse_shaping_pi_pulse_delay_time = selected_pulse_spec["T_op"]',
+            cell_source,
+        )
         self.assertIn(
             "Readout_pulse_shaping_from_selected_pulse_spec(\n    selected_pulse_spec,",
             cell_source,
@@ -622,7 +625,15 @@ class TestSelectedPulseStepThreeIntegration(unittest.TestCase):
         self.assertNotIn("Stark_amp=", cell_source)
         self.assertNotIn("Stark_Du=", cell_source)
         self.assertNotIn("ring_down=", cell_source)
-        self.assertNotIn("selected_pulse_spec['T_op']", cell_source)
+        for summary_field in (
+            "R_pulse_time [ns]",
+            "ringdown [ns]",
+            "T_op [ns]",
+            "xyf_LO",
+            "delay_points",
+            "Active_reset",
+        ):
+            self.assertIn(summary_field, cell_source)
 
     def test_valid_spec_maps_exactly_to_existing_readout_pulse_shaping_api(self):
         calls = []

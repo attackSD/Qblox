@@ -1223,17 +1223,18 @@ else:
 
 #%% Step 3: Readout pulse shaping using selected pulse
 
-# Set True only after previewing the schedule. The pulse parameters below are
-# supplied exclusively by selected_pulse_spec from Step 2.
-pulse_shaping_run = False
+# This is the intentional hardware measurement cell. The pulse parameters
+# below are supplied exclusively by selected_pulse_spec from Step 2.
+pulse_shaping_run = True
 
 # Spectroscopy sweep settings remain explicit experimental choices. The
 # schedule defines pi_pulse_delay_time relative to the leading Stark pulse
-# start: pi-pulse start = Stark-pulse start + pi_pulse_delay.
+# start: pi-pulse start = Stark-pulse start + pi_pulse_delay. Use the selected
+# operation time so the positive sweep reaches the end of pulse plus ringdown.
 pulse_shaping_xyf_LO = 3.2e9
 pulse_shaping_xyf_start = 3e9
 pulse_shaping_xyf_end = 3.1e9
-pulse_shaping_pi_pulse_delay_time = 20e-6
+pulse_shaping_pi_pulse_delay_time = selected_pulse_spec["T_op"]
 pulse_shaping_n_avg = 50
 pulse_shaping_delay_points = 101
 pulse_shaping_f_points = 301
@@ -1241,6 +1242,22 @@ pulse_shaping_Active_reset = True
 pulse_shaping_Active_reset_buffer_time = 5e-6
 pulse_shaping_Save = True
 pulse_shaping_Save_additional_args = "PA_off"
+
+print("Step 3 pulse sent to hardware:")
+print("q =", selected_pulse_spec["q"])
+print("R_amp =", selected_pulse_spec["R_amp"])
+print("pulse type =", selected_pulse_spec["pulse_type"])
+print("R_pulse_time [ns] =", selected_pulse_spec["R_pulse_time"]*1e9)
+print("ringdown [ns] =", selected_pulse_spec["ringdown"]*1e9)
+print("T_op [ns] =", selected_pulse_spec["T_op"]*1e9)
+print("Step 3 spectroscopy settings:")
+print("xyf_LO =", pulse_shaping_xyf_LO)
+print("xyf_start =", pulse_shaping_xyf_start)
+print("xyf_end =", pulse_shaping_xyf_end)
+print("delay_points =", pulse_shaping_delay_points)
+print("f_points =", pulse_shaping_f_points)
+print("n_avg =", pulse_shaping_n_avg)
+print("Active_reset =", pulse_shaping_Active_reset)
 
 Raw_data_rpsh, Process_data_rpsh, id_rpsh = Readout_pulse_shaping_from_selected_pulse_spec(
     selected_pulse_spec,
