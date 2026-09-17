@@ -205,6 +205,144 @@ def readout_pulse_waveform_comparison_data(
     }
 
 
+def readout_photon_validation_from_selected_pulse(
+    selected_pulse_spec: dict[str, Any] | None,
+    selected_pulse_simulation: dict[str, Any] | None,
+    Raw_data_rpsh,
+    result_rpsh: dict[str, Any] | None,
+    experimental_photon_data: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Prepare a Phase-A validation plot from one already-selected pulse.
+
+    This is intentionally a provenance and plotting adapter: it never calls a
+    photon simulator or searches pulse durations.  The trajectory from Step 2
+    remains the authoritative simulation for comparison with Step-3 data.
+    """
+    required_objects = {
+        "selected_pulse_spec": selected_pulse_spec,
+        "selected_pulse_simulation": selected_pulse_simulation,
+        "Raw_data_rpsh": Raw_data_rpsh,
+        "result_rpsh": result_rpsh,
+        "experimental_photon_data": experimental_photon_data,
+    }
+    missing_objects = [name for name, value in required_objects.items() if value is None]
+    if missing_objects:
+        raise RuntimeError("Step 4 requires: " + ", ".join(missing_objects))
+    if not isinstance(selected_pulse_spec, dict):
+        raise TypeError("selected_pulse_spec must be a dict returned by Step 2.")
+    if not isinstance(selected_pulse_simulation, dict):
+        raise TypeError("selected_pulse_simulation must be a Step-2 simulation dict.")
+    if not isinstance(result_rpsh, dict) or "data_fit" not in result_rpsh:
+        raise ValueError("result_rpsh must be the completed Readout_pulse_shaping analysis result.")
+    if not hasattr(Raw_data_rpsh, "second_samples"):
+        raise ValueError("Raw_data_rpsh must provide the Step-3 delay samples.")
+    if not isinstance(experimental_photon_data, dict):
+        raise TypeError("experimental_photon_data must be a dict.")
+
+    required_spec_keys = (
+        "q", "R_amp", "R_pulse_time", "ringdown", "T_op",
+        "pulse_type", "pulse_shape_info",
+    )
+    missing_spec_keys = [key for key in required_spec_keys if key not in selected_pulse_spec]
+    if missing_spec_keys:
+        raise KeyError("selected_pulse_spec is missing: " + ", ".join(missing_spec_keys))
+    R_amp = float(selected_pulse_spec["R_amp"])
+    R_pulse_time = float(selected_pulse_spec["R_pulse_time"])
+    ringdown = float(selected_pulse_spec["ringdown"])
+    T_op = float(selected_pulse_spec["T_op"])
+    if not np.isfinite(R_amp):
+        raise ValueError("selected_pulse_spec['R_amp'] must be finite.")
+    if not np.isfinite(R_pulse_time) or R_pulse_time <= 0:
+        raise ValueError("selected_pulse_spec['R_pulse_time'] must be finite and positive.")
+    if not np.isfinite(ringdown) or ringdown < 0:
+        raise ValueError("selected_pulse_spec['ringdown'] must be finite and non-negative.")
+    if not np.isfinite(T_op) or T_op <= 0:
+        raise ValueError("selected_pulse_spec['T_op'] must be finite and positive.")
+    if not np.isclose(R_pulse_time + ringdown, T_op, rtol=1e-9, atol=1e-12):
+        raise ValueError(
+            "selected_pulse_spec is inconsistent: R_pulse_time + ringdown must equal T_op."
+        )
+
+    trajectory = selected_pulse_simulation.get("trajectory")
+    if not isinstance(trajectory, dict):
+        raise KeyError("selected_pulse_simulation needs the Step-2 trajectory.")
+    missing_trajectory_keys = [
+        key for key in ("time", "envelope", "n_g", "n_e") if key not in trajectory
+    ]
+    if missing_trajectory_keys:
+        raise KeyError(
+            "selected_pulse_simulation trajectory is missing: "
+            + ", ".join(missing_trajectory_keys)
+        )
+    for simulation_key, selected_value in (("R_amp", R_amp), ("R_pulse_time", R_pulse_time)):
+        if simulation_key not in selected_pulse_simulation:
+            raise KeyError(f"selected_pulse_simulation is missing {simulation_key!r}.")
+        if not np.isclose(
+            float(selected_pulse_simulation[simulation_key]), selected_value, rtol=1e-9, atol=1e-12
+        ):
+            raise ValueError(
+                f"selected_pulse_simulation[{simulation_key!r}] does not match selected_pulse_spec."
+            )
+
+    if "time" not in experimental_photon_data or "n_g" not in experimental_photon_data:
+        raise KeyError("experimental_photon_data needs the existing 'time' and 'n_g' arrays.")
+    experimental_time = np.asarray(experimental_photon_data["time"], dtype=float)
+    experimental_n_g = np.asarray(experimental_photon_data["n_g"], dtype=float)
+    if experimental_time.ndim != 1 or experimental_n_g.shape != experimental_time.shape:
+        raise ValueError("experimental photon time and n_g must be matching one-dimensional arrays.")
+
+    metadata_validation = {"verified_fields": [], "unverified_fields": []}
+    if hasattr(Raw_data_rpsh, "meas_q"):
+        if Raw_data_rpsh.meas_q != selected_pulse_spec["q"]:
+            raise ValueError("Raw_data_rpsh.meas_q does not match selected_pulse_spec['q'].")
+        metadata_validation["verified_fields"].append("meas_q")
+    else:
+        metadata_validation["unverified_fields"].append("meas_q")
+    metadata = getattr(Raw_data_rpsh, "add_kwargs", None)
+    metadata_fields = (
+        "Stark_amp", "Stark_Du", "ring_down", "Stark_pulse_type", "Stark_pulse_shape_info",
+    )
+    if not isinstance(metadata, dict):
+        metadata_validation["unverified_fields"].extend(metadata_fields)
+    else:
+        for raw_key, selected_value in (
+            ("Stark_amp", R_amp),
+            ("Stark_Du", R_pulse_time),
+            ("ring_down", ringdown),
+        ):
+            if raw_key not in metadata:
+                metadata_validation["unverified_fields"].append(raw_key)
+                continue
+            try:
+                matches = np.isclose(float(metadata[raw_key]), selected_value, rtol=1e-9, atol=1e-12)
+            except (TypeError, ValueError) as error:
+                raise ValueError(f"Raw_data_rpsh.add_kwargs[{raw_key!r}] is not numeric.") from error
+            if not matches:
+                raise ValueError(
+                    f"Raw_data_rpsh.add_kwargs[{raw_key!r}] does not match selected_pulse_spec."
+                )
+            metadata_validation["verified_fields"].append(raw_key)
+        for raw_key, selected_key in (
+            ("Stark_pulse_type", "pulse_type"),
+            ("Stark_pulse_shape_info", "pulse_shape_info"),
+        ):
+            if raw_key not in metadata:
+                metadata_validation["unverified_fields"].append(raw_key)
+                continue
+            if metadata[raw_key] != selected_pulse_spec[selected_key]:
+                raise ValueError(
+                    f"Raw_data_rpsh.add_kwargs[{raw_key!r}] does not match selected_pulse_spec."
+                )
+            metadata_validation["verified_fields"].append(raw_key)
+
+    return {
+        "simulation_result": selected_pulse_simulation,
+        "photon_simulation_args": {"T0": T_op, "n_max": None, "n_th": None},
+        "experimental_photon_data": experimental_photon_data,
+        "metadata_validation": metadata_validation,
+    }
+
+
 def simulate_readout_photon_dynamics(
     *,
     amplitude: float,
@@ -3208,8 +3346,16 @@ class Visualize():
                     fig3.savefig(Save_graph_path+"Readout_pulse_shaping_3"+'_'+id+'.png', pad_inches=0.1, bbox_inches='tight', format='png',dpi=1000)
 
 
-        def Readout_photon_validation(self,simulation_result,Photon_simulation_args,Experimental_photon_data,Save,Save_graph_path,id):
-            fig,axis= Readout_photon_evolution_plot(simulation_result,Photon_simulation_args,Experimental_photon_data)
+        def Readout_photon_validation(self,simulation_result,Photon_simulation_args,Experimental_photon_data,Save,Save_graph_path,id,show_constraints=True):
+            if show_constraints:
+                fig,axis= Readout_photon_evolution_plot(simulation_result,Photon_simulation_args,Experimental_photon_data)
+            else:
+                fig,axis= Readout_photon_evolution_plot(
+                    simulation_result,
+                    Photon_simulation_args,
+                    Experimental_photon_data,
+                    show_constraints=False,
+                )
             if Save:
                 if id ==None:
                     pass

@@ -113,6 +113,17 @@ def _load_waveform_comparison_data():
     return namespace["readout_pulse_waveform_comparison_data"]
 
 
+def _load_selected_pulse_step_four_validation():
+    tree = _source_tree(MEASUREMENT_MASTER)
+    function = _find_function(tree, "readout_photon_validation_from_selected_pulse")
+    namespace = {"np": np, "Any": object}
+    exec(
+        compile(ast.Module(body=[function], type_ignores=[]), str(MEASUREMENT_MASTER), "exec"),
+        namespace,
+    )
+    return namespace["readout_photon_validation_from_selected_pulse"]
+
+
 def _load_waveform_comparison_visualizer(plot_calls):
     tree = _source_tree(MEASUREMENT_MASTER)
     method = _find_method(tree, "Visualize", "Readout_photon_validation_waveform")
@@ -1323,6 +1334,118 @@ class TestAcStarkPhotonScale(unittest.TestCase):
         self.assertNotIn("f_eff_bare=5.99625*1e9", ac_stark_plot_cell)
 
 
+class TestSelectedPulseStepFourValidation(unittest.TestCase):
+    @staticmethod
+    def _spec():
+        return {
+            "q": "q1",
+            "R_amp": 0.1,
+            "R_pulse_time": 341e-9,
+            "ringdown": 159e-9,
+            "T_op": 500e-9,
+            "pulse_type": "Gaussian",
+            "pulse_shape_info": {},
+        }
+
+    @staticmethod
+    def _simulation():
+        return {
+            "R_amp": 0.1,
+            "R_pulse_time": 341e-9,
+            "trajectory": {
+                "time": np.asarray([0.0, 341e-9, 500e-9]),
+                "envelope": np.asarray([0.0, 0.1, 0.0]),
+                "n_g": np.asarray([0.0, 2.0, 0.2]),
+                "n_e": np.asarray([0.0, 1.8, 0.1]),
+            },
+        }
+
+    @staticmethod
+    def _raw_data():
+        return SimpleNamespace(
+            second_samples=np.asarray([0.0, 341e-9, 500e-9]),
+            add_kwargs={
+                "Stark_amp": "1.000000E-01",
+                "Stark_Du": "3.410000E-07",
+                "ring_down": "1.590000E-07",
+                "Stark_pulse_type": "Gaussian",
+                "Stark_pulse_shape_info": {},
+            },
+        )
+
+    @staticmethod
+    def _experiment():
+        return {
+            "time": np.asarray([0.0, 341e-9, 500e-9]),
+            "n_g": np.asarray([0.0, 1.9, 0.25]),
+        }
+
+    def test_uses_the_selected_simulation_and_spec_timing_without_constraints(self):
+        prepare = _load_selected_pulse_step_four_validation()
+        spec = self._spec()
+        simulation = self._simulation()
+
+        validation = prepare(
+            spec,
+            simulation,
+            self._raw_data(),
+            {"data_fit": [object()]},
+            self._experiment(),
+        )
+
+        self.assertIs(validation["simulation_result"], simulation)
+        self.assertEqual(validation["photon_simulation_args"]["T0"], spec["T_op"])
+        self.assertIsNone(validation["photon_simulation_args"]["n_max"])
+        self.assertIsNone(validation["photon_simulation_args"]["n_th"])
+        self.assertEqual(
+            validation["metadata_validation"]["verified_fields"],
+            ["Stark_amp", "Stark_Du", "ring_down", "Stark_pulse_type", "Stark_pulse_shape_info"],
+        )
+
+    def test_missing_required_step_four_inputs_fail_clearly(self):
+        prepare = _load_selected_pulse_step_four_validation()
+        valid_args = [
+            self._spec(),
+            self._simulation(),
+            self._raw_data(),
+            {"data_fit": [object()]},
+            self._experiment(),
+        ]
+        for index, name in ((0, "selected_pulse_spec"), (1, "selected_pulse_simulation"), (3, "result_rpsh")):
+            arguments = list(valid_args)
+            arguments[index] = None
+            with self.assertRaisesRegex(RuntimeError, name):
+                prepare(*arguments)
+
+    def test_mismatched_recorded_pulse_metadata_is_rejected(self):
+        prepare = _load_selected_pulse_step_four_validation()
+        raw_data = self._raw_data()
+        raw_data.add_kwargs["Stark_Du"] = "3.400000E-07"
+
+        with self.assertRaisesRegex(ValueError, "Stark_Du"):
+            prepare(
+                self._spec(),
+                self._simulation(),
+                raw_data,
+                {"data_fit": [object()]},
+                self._experiment(),
+            )
+
+    def test_mismatched_recorded_qubit_is_rejected_when_available(self):
+        prepare = _load_selected_pulse_step_four_validation()
+        raw_data = self._raw_data()
+        raw_data.meas_q = "q0"
+
+        with self.assertRaisesRegex(ValueError, "meas_q"):
+            prepare(
+                self._spec(),
+                self._simulation(),
+                raw_data,
+                {"data_fit": [object()]},
+                self._experiment(),
+            )
+
+
 class TestReadoutPhotonValidationComposition(unittest.TestCase):
     def test_step_two_exposes_direct_and_filtered_modes_without_measurement_execution(self):
         source = READOUT_OPTIMIZATION.read_text(encoding="utf-8")
@@ -1386,25 +1509,28 @@ class TestReadoutPhotonValidationComposition(unittest.TestCase):
         self.assertNotIn("Readout_pulse_shaping(", step_two_source)
         self.assertNotIn(".Run(", step_two_source)
 
-    def test_validation_cell_uses_visualize_workflow_without_extra_guard(self):
+    def test_validation_cell_reuses_selected_simulation_without_recomputing_it(self):
         source = READOUT_OPTIMIZATION.read_text(encoding="utf-8")
         validation_source = source.split(
             "#%% Step 4: Readout photon validation", 1
         )[1].split("#%% QND_fidelity", 1)[0]
 
-        self.assertIn("resolve_readout_pulse_shaping_photon_calibration", validation_source)
-        self.assertNotIn("Ac_info", validation_source)
-        self.assertNotIn("plot_photon_simulation_validation", validation_source)
-        self.assertNotIn("Save_photon_simulation_validation", validation_source)
+        self.assertIn("# User parameters", validation_source)
+        self.assertIn("# Validation / execution", validation_source)
         self.assertIn("Save_figure = True", validation_source)
-        self.assertIn("calibration_pulse_type=photon_validation_calibration_pulse_type", validation_source)
-        self.assertIn("pulse_type=photon_validation_calibration['actual_pulse_type']", validation_source)
-        self.assertIn("pulse_shape_info=photon_validation_calibration['actual_pulse_shape_info']", validation_source)
+        self.assertIn("selected_pulse_spec", validation_source)
+        self.assertIn("selected_pulse_simulation", validation_source)
+        self.assertIn("readout_photon_validation_from_selected_pulse(", validation_source)
+        self.assertIn("Readout_pulse_shaping_photon_number(", validation_source)
         self.assertIn("Visualize().Readout_photon_validation(", validation_source)
+        self.assertIn("show_constraints=False", validation_source)
         self.assertIn("readout_pulse_waveform_comparison_data(", validation_source)
-        self.assertIn("actual_pulse_type=photon_validation_calibration['actual_pulse_type']", validation_source)
-        self.assertIn("actual_pulse_shape_info=photon_validation_calibration['actual_pulse_shape_info']", validation_source)
+        self.assertIn("selected_pulse_spec['pulse_type']", validation_source)
+        self.assertIn("selected_pulse_spec['pulse_shape_info']", validation_source)
         self.assertIn("Visualize().Readout_photon_validation_waveform(", validation_source)
+        self.assertNotIn("Readout_pulse_shape_photon_filter(", validation_source)
+        self.assertNotIn("Readout_pulse_filter_from_ac_stark(", validation_source)
+        self.assertNotIn("resolve_readout_pulse_shaping_photon_calibration", validation_source)
         self.assertNotIn("savefig", validation_source)
         self.assertNotIn("plt.show()", validation_source)
 

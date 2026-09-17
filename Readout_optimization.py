@@ -1321,61 +1321,70 @@ Visualize().Readout_pulse_shaping(Raw_data_rpsh,Process_data_rpsh,result_rpsh,fi
 
 #%% Step 4: Readout photon validation
 
-# This analysis-only validation uses the single-resonator Notch-type photon
-# model and the existing Readout_pulse_shaping spectroscopy data.  It resolves
-# the recorded leading Stark/readout waveform and an explicitly selected
-# stored AC-Stark device/readout-chain calibration; it does not issue instrument commands.
+# User parameters
 Save_figure = True
 photon_validation_time_offset=0 # Add pi_01_Du[q]/2 here if the spectroscopy-pulse centre is the desired time reference.
-# This source may differ from the recorded Stark pulse waveform.  Set None to
-# use the configured readout pulse type deterministically.
-photon_validation_calibration_pulse_type = "Smooth_Square"
-# These are comparison thresholds, not photon-model calibration parameters.
-photon_validation_n_th=1
-photon_validation_n_max=40
-photon_validation_time_step=1e-9
-required_validation_data=('Raw_data_rpsh','result_rpsh')
-missing_validation_data=[name for name in required_validation_data if name not in globals()]
-if missing_validation_data:
-    raise RuntimeError('Run the Readout_pulse_shaping measurement and analysis cells first: '+', '.join(missing_validation_data))
-photon_validation_calibration=resolve_readout_pulse_shaping_photon_calibration(Raw_data_rpsh,
-                                                                                 Exper_config,
-                                                                                 Anal_config,
-                                                                                 calibration_pulse_type=photon_validation_calibration_pulse_type)
-photon_validation_parameters=Readout_photon_parameters_from_ac_stark(
-    photon_validation_calibration['ac_info'],
-    R_F=photon_validation_calibration['f_eff_bare'],
+
+# Validation / execution
+required_validation_data=(
+    'selected_pulse_spec',
+    'selected_pulse_simulation',
+    'Raw_data_rpsh',
+    'result_rpsh',
 )
+missing_validation_data=[
+    name for name in required_validation_data if name not in globals() or globals()[name] is None
+]
+if missing_validation_data:
+    raise RuntimeError(
+        'Step 4 requires the completed Step-2 and Step-3 objects: '
+        + ', '.join(missing_validation_data)
+    )
+if 'calibration_pulse_type' not in selected_pulse_spec:
+    raise KeyError('selected_pulse_spec is missing calibration_pulse_type from Step 2.')
+photon_validation_q=selected_pulse_spec['q']
+photon_validation_calibration_pulse_type=selected_pulse_spec['calibration_pulse_type']
+try:
+    photon_validation_ac_info=Anal_config.Readout_data.ac_Stark[
+        photon_validation_q
+    ][photon_validation_calibration_pulse_type]
+except KeyError as error:
+    raise KeyError(
+        'Step 4 requires the stored AC-Stark calibration selected by Step 2: '
+        + repr((photon_validation_q, photon_validation_calibration_pulse_type))
+    ) from error
 photon_validation_time=np.asarray(Raw_data_rpsh.second_samples,dtype=float)+photon_validation_time_offset
-Photon_validation_args=dict(kappa=photon_validation_parameters['kappa'],
-                            delta_ge=photon_validation_parameters['delta_ge'],
-                            drive_scale=photon_validation_parameters['drive_scale'],
-                            n_max=photon_validation_n_max,
-                            n_th=photon_validation_n_th,
-                            T0=float(np.max(photon_validation_time)),
-                            time_step=photon_validation_time_step,
-                            pulse_type=photon_validation_calibration['actual_pulse_type'],
-                            pulse_shape_info=photon_validation_calibration['actual_pulse_shape_info'],
-                            frequency_unit=photon_validation_parameters['frequency_unit'],
-                            store_trajectory=True)
-photon_validation_result=Readout_pulse_shape_photon_filter(float(Raw_data_rpsh.add_kwargs['Stark_amp']),
-                                                             float(Raw_data_rpsh.add_kwargs['Stark_Du']),
-                                                             Photon_validation_args)
 photon_validation_experiment=Analysis_engine().Readout_pulse_shaping_photon_number(result_rpsh,
                                                                                       photon_validation_time,
-                                                                                      photon_validation_calibration['ac_info'])
+                                                                                      photon_validation_ac_info)
+photon_validation=readout_photon_validation_from_selected_pulse(
+    selected_pulse_spec,
+    selected_pulse_simulation,
+    Raw_data_rpsh,
+    result_rpsh,
+    photon_validation_experiment,
+)
+photon_validation_result=photon_validation['simulation_result']
+Photon_validation_args=photon_validation['photon_simulation_args']
 Visualize().Readout_photon_validation(photon_validation_result,
                                       Photon_validation_args,
                                       photon_validation_experiment,
                                       Save_figure,
                                       Save_graph_path,
-                                      id_rpsh)
+                                      id_rpsh,
+                                      show_constraints=False)
+photon_validation_metadata=photon_validation['metadata_validation']
+if photon_validation_metadata['unverified_fields']:
+    print('Step 4 pulse metadata not independently verified:',
+          ', '.join(photon_validation_metadata['unverified_fields']))
+else:
+    print('Step 4 pulse metadata verified against Raw_data_rpsh.add_kwargs.')
 photon_validation_waveform=readout_pulse_waveform_comparison_data(
     photon_validation_result,
-    Stark_amp=float(Raw_data_rpsh.add_kwargs['Stark_amp']),
-    Stark_Du=float(Raw_data_rpsh.add_kwargs['Stark_Du']),
-    actual_pulse_type=photon_validation_calibration['actual_pulse_type'],
-    actual_pulse_shape_info=photon_validation_calibration['actual_pulse_shape_info'],
+    Stark_amp=selected_pulse_spec['R_amp'],
+    Stark_Du=selected_pulse_spec['R_pulse_time'],
+    actual_pulse_type=selected_pulse_spec['pulse_type'],
+    actual_pulse_shape_info=selected_pulse_spec['pulse_shape_info'],
 )
 Visualize().Readout_photon_validation_waveform(photon_validation_waveform,
                                                Save_figure,
