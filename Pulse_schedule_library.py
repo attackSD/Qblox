@@ -979,7 +979,6 @@ def Readout_pulse_shaping_sche(
     
     sched = Schedule("Readout_pulse_shaping",repetitions=repetitions)
     sched.add_resource(ClockResource(name=q+".01", freq=frequencies.flat[0]))
-    ring_down= Active_reset_buffer_time
     for acq_idx, freq in enumerate(frequencies):
         sched.add(SetClockFrequency(clock= q+ ".01", clock_freq_new=freq))
         if Active_reset:

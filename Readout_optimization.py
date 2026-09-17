@@ -712,13 +712,104 @@ if update:
 #%%
 #%% Readout_pulse_shaping -------------------------------------------------------------------------------------------------------------------------
 
+def Readout_pulse_shaping_from_selected_pulse_spec(
+        selected_pulse_spec: dict | None,
+        *,
+        xyf_LO: float,
+        xyf_start: float = 4e9,
+        xyf_end: float = 4.2e9,
+        pi_pulse_delay_time: float | None = None,
+        n_avg: int = 1000,
+        delay_points: int = 11,
+        f_points: int = 201,
+        Active_reset: bool = False,
+        Active_reset_buffer_time: float = 3*1e-6,
+        run: bool = False,
+        Save: bool = False,
+        Save_additional_args: str = '',
+):
+    """Run or preview Step 3 using exactly one valid Step-2 pulse proposal.
+
+    The spectroscopy sweep inputs remain explicit.  Pulse amplitude, duration,
+    ringdown, waveform, and qubit are deliberately taken only from
+    ``selected_pulse_spec``.
+    """
+    if selected_pulse_spec is None:
+        raise ValueError(
+            "Step 3 requires a valid selected_pulse_spec from the Step-2 readout pulse filter."
+        )
+    if not isinstance(selected_pulse_spec, dict):
+        raise TypeError("selected_pulse_spec must be a dict returned by the Step-2 pulse filter.")
+    required_keys = (
+        "q", "R_amp", "R_pulse_time", "ringdown", "pulse_type",
+        "pulse_shape_info", "T_op", "status", "can_use",
+    )
+    missing_keys = [key for key in required_keys if key not in selected_pulse_spec]
+    if missing_keys:
+        raise KeyError(
+            "selected_pulse_spec is missing: " + ", ".join(missing_keys)
+        )
+    if selected_pulse_spec["can_use"] is not True:
+        raise ValueError("Step 3 requires selected_pulse_spec['can_use'] to be True.")
+    if selected_pulse_spec["status"] != "valid":
+        raise ValueError("Step 3 requires selected_pulse_spec['status'] to be 'valid'.")
+
+    q = selected_pulse_spec["q"]
+    if not isinstance(q, str) or not q:
+        raise ValueError("selected_pulse_spec['q'] must be a non-empty qubit name.")
+    Stark_amp = float(selected_pulse_spec["R_amp"])
+    Stark_Du = float(selected_pulse_spec["R_pulse_time"])
+    ring_down = float(selected_pulse_spec["ringdown"])
+    T_op = float(selected_pulse_spec["T_op"])
+    if not np.isfinite(Stark_amp):
+        raise ValueError("selected_pulse_spec['R_amp'] must be finite.")
+    if not np.isfinite(Stark_Du) or Stark_Du <= 0:
+        raise ValueError("selected_pulse_spec['R_pulse_time'] must be finite and positive.")
+    if not np.isfinite(ring_down) or ring_down < 0:
+        raise ValueError("selected_pulse_spec['ringdown'] must be finite and non-negative.")
+    if not np.isfinite(T_op) or T_op <= 0:
+        raise ValueError("selected_pulse_spec['T_op'] must be finite and positive.")
+    if not np.isclose(Stark_Du + ring_down, T_op, rtol=1e-9, atol=1e-12):
+        raise ValueError(
+            "selected_pulse_spec is inconsistent: R_pulse_time + ringdown must equal T_op."
+        )
+    Stark_pulse_type = selected_pulse_spec["pulse_type"]
+    Stark_pulse_shape_info = selected_pulse_spec["pulse_shape_info"]
+    if not isinstance(Stark_pulse_type, str) or not Stark_pulse_type:
+        raise ValueError("selected_pulse_spec['pulse_type'] must be a non-empty string.")
+    if not isinstance(Stark_pulse_shape_info, dict):
+        raise TypeError("selected_pulse_spec['pulse_shape_info'] must be a dict.")
+
+    return Readout_pulse_shaping(
+        Stark_amp=Stark_amp,
+        Stark_Du=Stark_Du,
+        ring_down=ring_down,
+        xyf_LO=xyf_LO,
+        xyf_start=xyf_start,
+        xyf_end=xyf_end,
+        pi_pulse_delay_time=pi_pulse_delay_time,
+        n_avg=n_avg,
+        delay_points=delay_points,
+        f_points=f_points,
+        Active_reset=Active_reset,
+        Active_reset_buffer_time=Active_reset_buffer_time,
+        run=run,
+        q=q,
+        Save=Save,
+        Save_additional_args=Save_additional_args,
+        Stark_pulse_type=Stark_pulse_type,
+        Stark_pulse_shape_info=Stark_pulse_shape_info,
+        selected_pulse_spec=selected_pulse_spec,
+    )
+
+
 def Readout_pulse_shaping(Stark_amp:float,Stark_Du:float,ring_down:float,
                           xyf_LO:float,xyf_start:float=4e9,xyf_end:float=4.2e9,
                           pi_pulse_delay_time:float=None, 
                           n_avg:int=1000,delay_points:int=11,f_points:int=201,Active_reset:bool=False,Active_reset_buffer_time:float=3*1e-6,run:bool=True,q:str='q0',Save:bool=False,Save_additional_args:str='',
-                          Stark_pulse_type: str | None = None,Stark_pulse_shape_info: dict | None = None):
+                          Stark_pulse_type: str | None = None,Stark_pulse_shape_info: dict | None = None,
+                          selected_pulse_spec: dict | None = None):
     save_time_info={}
-    hw_c= set_LO_frequency(Exper_config.device,q=q,type='xy',LO_frequency=xyf_LO)
     sche_func= Readout_pulse_shaping_sche
     freq = ManualParameter(name="Frequency")
     pi_pulse_delay = ManualParameter(name="pi_pulse_delay")
@@ -738,6 +829,23 @@ def Readout_pulse_shaping(Stark_amp:float,Stark_Du:float,ring_down:float,
                             Stark_pulse_shape_info=Stark_pulse_shape_info,
                             )
     if run:
+        hw_c= set_LO_frequency(Exper_config.device,q=q,type='xy',LO_frequency=xyf_LO)
+        mission_add_kwargs=dict(Stark_amp='%E' %spec_sched_kwargs['Stark_amp'],
+                                Stark_Du='%E' %spec_sched_kwargs['Stark_Du'],
+                                ring_down='%E' %spec_sched_kwargs['ring_down'],
+                                pre_meas_time=pre_meas_time,
+                                XY_LO=xyf_LO,
+                                Active_reset=Active_reset,
+                                Active_reset_buffer_time=Active_reset_buffer_time,
+                                Stark_pulse_type=Stark_pulse_type,
+                                Stark_pulse_shape_info=Stark_pulse_shape_info,
+                                )
+        if selected_pulse_spec is not None:
+            mission_add_kwargs.update(
+                selected_T_op=float(selected_pulse_spec["T_op"]),
+                pulse_filter_calibration_source=selected_pulse_spec.get("calibration_source"),
+                pulse_filter_calibration_pulse_type=selected_pulse_spec.get("calibration_pulse_type"),
+            )
         mission=dict(title="Readout_pulse_shaping",
                     meas_q=q,
                     quantum_device_input=Exper_config.device,
@@ -753,15 +861,7 @@ def Readout_pulse_shaping(Stark_amp:float,Stark_Du:float,ring_down:float,
                     n_avg_or_shots=n_avg,
                     real_imag=True,
                     times=1,
-                    add_kwargs=dict(Stark_amp='%E' %spec_sched_kwargs['Stark_amp'],
-                                    Stark_Du='%E' %spec_sched_kwargs['Stark_Du'],
-                                    pre_meas_time=pre_meas_time,
-                                    XY_LO=xyf_LO,
-                                    Active_reset=Active_reset,
-                                    Active_reset_buffer_time=Active_reset_buffer_time,
-                                    Stark_pulse_type=Stark_pulse_type,
-                                    Stark_pulse_shape_info=Stark_pulse_shape_info,
-                                    ),
+                    add_kwargs=mission_add_kwargs,
                         )
         start_time= datetime.now()
         save_time_info.update({"Exp_start_time":start_time}) 
@@ -786,32 +886,6 @@ def Readout_pulse_shaping(Stark_amp:float,Stark_Du:float,ring_down:float,
         spec_sched_kwargs['pi_pulse_delay']= sweep_para2.reshape(sweep_para2.shape or (1,))[0]
         pulse_preview(Exper_config.device,sche_func,spec_sched_kwargs)
     return None, None, None
-
-# Target-pulse waveform parameters. For Smooth_Square, these retain the old
-# waveform by default: beta controls edge steepness and tau_edge is edge time.
-# Square and Gaussian use {}; DRACHMA requires dict(kl=..., X_eff=...).
-Stark_pulse_shape_info = dict(beta=5,
-                              tau_edge=8e-9)
-
-Raw_data_rpsh, Process_data_rpsh,id_rpsh= Readout_pulse_shaping(Stark_amp=0.1,
-                                                                Stark_Du=15*1e-6,
-                                                                ring_down=5*1e-6,
-                                                                xyf_LO=3.2e9,
-                                                                xyf_start=3e9,
-                                                                xyf_end=3.1e9,
-                                                                pi_pulse_delay_time=20*1e-6,
-                                                                Stark_pulse_type='Gaussian',
-                                                                Stark_pulse_shape_info=Stark_pulse_shape_info,
-                                                                n_avg=50,
-                                                                delay_points=101,
-                                                                f_points=301,
-                                                                Active_reset=True,
-                                                                Active_reset_buffer_time=5*1e-6,
-                                                                run=True,
-                                                                q='q1',
-                                                                Save=True,
-                                                                Save_additional_args="PA_off") 
-
 
 #%% Plot data: Readout_pulse_shaping -------------------------------------------------------------------------------------------------------------------------
 
@@ -1145,6 +1219,44 @@ else:
     print('n_peak =', selected_pulse_spec['n_peak'])
     print('n_residual =', selected_pulse_spec['n_residual'])
     print('reason =', selected_pulse_spec['reason'])
+
+
+#%% Step 3: Readout pulse shaping using selected pulse
+
+# Set True only after previewing the schedule. The pulse parameters below are
+# supplied exclusively by selected_pulse_spec from Step 2.
+pulse_shaping_run = False
+
+# Spectroscopy sweep settings remain explicit experimental choices. The
+# schedule defines pi_pulse_delay_time relative to the leading Stark pulse
+# start: pi-pulse start = Stark-pulse start + pi_pulse_delay.
+pulse_shaping_xyf_LO = 3.2e9
+pulse_shaping_xyf_start = 3e9
+pulse_shaping_xyf_end = 3.1e9
+pulse_shaping_pi_pulse_delay_time = 20e-6
+pulse_shaping_n_avg = 50
+pulse_shaping_delay_points = 101
+pulse_shaping_f_points = 301
+pulse_shaping_Active_reset = True
+pulse_shaping_Active_reset_buffer_time = 5e-6
+pulse_shaping_Save = True
+pulse_shaping_Save_additional_args = "PA_off"
+
+Raw_data_rpsh, Process_data_rpsh, id_rpsh = Readout_pulse_shaping_from_selected_pulse_spec(
+    selected_pulse_spec,
+    xyf_LO=pulse_shaping_xyf_LO,
+    xyf_start=pulse_shaping_xyf_start,
+    xyf_end=pulse_shaping_xyf_end,
+    pi_pulse_delay_time=pulse_shaping_pi_pulse_delay_time,
+    n_avg=pulse_shaping_n_avg,
+    delay_points=pulse_shaping_delay_points,
+    f_points=pulse_shaping_f_points,
+    Active_reset=pulse_shaping_Active_reset,
+    Active_reset_buffer_time=pulse_shaping_Active_reset_buffer_time,
+    run=pulse_shaping_run,
+    Save=pulse_shaping_Save,
+    Save_additional_args=pulse_shaping_Save_additional_args,
+)
 
 
 #%% Plot data: simulated photon evolution versus pulse-shaping experiment

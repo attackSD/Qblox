@@ -7,6 +7,7 @@ objects, so they cannot connect to Qblox hardware.
 
 import ast
 import contextlib
+from datetime import datetime
 import io
 from pathlib import Path
 from types import SimpleNamespace
@@ -209,6 +210,27 @@ def _load_real_pulse_filter_from_ac_stark():
         namespace,
     )
     return namespace["Readout_pulse_filter_from_ac_stark"]
+
+
+def _load_selected_pulse_step_three_adapter(readout_pulse_shaping):
+    tree = _source_tree(READOUT_OPTIMIZATION)
+    adapter = _find_function(tree, "Readout_pulse_shaping_from_selected_pulse_spec")
+    namespace = {"np": np, "Readout_pulse_shaping": readout_pulse_shaping}
+    exec(
+        compile(ast.Module(body=[adapter], type_ignores=[]), str(READOUT_OPTIMIZATION), "exec"),
+        namespace,
+    )
+    return namespace["Readout_pulse_shaping_from_selected_pulse_spec"]
+
+
+def _load_readout_pulse_shaping(namespace):
+    tree = _source_tree(READOUT_OPTIMIZATION)
+    function = _find_function(tree, "Readout_pulse_shaping")
+    exec(
+        compile(ast.Module(body=[function], type_ignores=[]), str(READOUT_OPTIMIZATION), "exec"),
+        namespace,
+    )
+    return namespace["Readout_pulse_shaping"]
 
 
 def _configs():
@@ -558,6 +580,219 @@ class TestReadoutPulseFilterRealSimulationPath(unittest.TestCase):
         self.assertEqual(
             set(result["selected_pulse_simulation"]["trajectory"]),
             {"time", "envelope", "n_g", "n_e"},
+        )
+
+
+class TestSelectedPulseStepThreeIntegration(unittest.TestCase):
+    @staticmethod
+    def _valid_spec():
+        return {
+            "q": "q1",
+            "R_amp": 0.1,
+            "R_pulse_time": 341e-9,
+            "ringdown": 159e-9,
+            "pulse_type": "Gaussian",
+            "pulse_shape_info": {},
+            "T_op": 500e-9,
+            "status": "valid",
+            "can_use": True,
+            "calibration_source": "photon_number_per_R_amp2",
+            "calibration_pulse_type": "Smooth_Square",
+        }
+
+    def test_step_three_adapter_is_explicitly_available(self):
+        source = READOUT_OPTIMIZATION.read_text(encoding="utf-8")
+        self.assertIn(
+            "def Readout_pulse_shaping_from_selected_pulse_spec(",
+            source,
+        )
+
+    def test_step_three_notebook_cell_uses_the_selected_spec_adapter(self):
+        source = READOUT_OPTIMIZATION.read_text(encoding="utf-8")
+        cell_start = source.index("#%% Step 3: Readout pulse shaping using selected pulse")
+        cell_end = source.index("#%% Plot data: simulated photon evolution", cell_start)
+        cell_source = source[cell_start:cell_end]
+
+        self.assertIn("pulse_shaping_run = False", cell_source)
+        self.assertIn("pulse_shaping_pi_pulse_delay_time", cell_source)
+        self.assertIn(
+            "Readout_pulse_shaping_from_selected_pulse_spec(\n    selected_pulse_spec,",
+            cell_source,
+        )
+        self.assertNotIn("Stark_amp=", cell_source)
+        self.assertNotIn("Stark_Du=", cell_source)
+        self.assertNotIn("ring_down=", cell_source)
+        self.assertNotIn("selected_pulse_spec['T_op']", cell_source)
+
+    def test_valid_spec_maps_exactly_to_existing_readout_pulse_shaping_api(self):
+        calls = []
+
+        def readout_pulse_shaping(**kwargs):
+            calls.append(kwargs)
+            return "raw", "processed", "id"
+
+        adapter = _load_selected_pulse_step_three_adapter(readout_pulse_shaping)
+        spec = self._valid_spec()
+        result = adapter(
+            spec,
+            xyf_LO=3.2e9,
+            xyf_start=3e9,
+            xyf_end=3.1e9,
+            pi_pulse_delay_time=500e-9,
+            run=False,
+        )
+
+        self.assertEqual(result, ("raw", "processed", "id"))
+        forwarded = calls[0]
+        self.assertEqual(forwarded["Stark_amp"], spec["R_amp"])
+        self.assertEqual(forwarded["Stark_Du"], spec["R_pulse_time"])
+        self.assertEqual(forwarded["ring_down"], spec["ringdown"])
+        self.assertEqual(forwarded["Stark_pulse_type"], spec["pulse_type"])
+        self.assertEqual(forwarded["Stark_pulse_shape_info"], spec["pulse_shape_info"])
+        self.assertEqual(forwarded["q"], spec["q"])
+        self.assertIs(forwarded["selected_pulse_spec"], spec)
+
+    def test_none_or_invalid_spec_is_rejected_before_existing_api_is_called(self):
+        calls = []
+        adapter = _load_selected_pulse_step_three_adapter(
+            lambda **kwargs: calls.append(kwargs)
+        )
+
+        with self.assertRaisesRegex(ValueError, "requires a valid selected_pulse_spec"):
+            adapter(None, xyf_LO=3.2e9)
+        invalid_spec = self._valid_spec()
+        invalid_spec.update(can_use=False, status="invalid")
+        with self.assertRaisesRegex(ValueError, "can_use"):
+            adapter(invalid_spec, xyf_LO=3.2e9)
+        self.assertEqual(calls, [])
+
+    def test_inconsistent_operation_time_is_rejected_before_existing_api_is_called(self):
+        calls = []
+        adapter = _load_selected_pulse_step_three_adapter(
+            lambda **kwargs: calls.append(kwargs)
+        )
+        inconsistent_spec = self._valid_spec()
+        inconsistent_spec["ringdown"] = 100e-9
+
+        with self.assertRaisesRegex(ValueError, "R_pulse_time \+ ringdown must equal T_op"):
+            adapter(inconsistent_spec, xyf_LO=3.2e9)
+        self.assertEqual(calls, [])
+
+    def test_run_false_previews_without_setting_lo_or_executing_measurement(self):
+        lo_calls = []
+        preview_calls = []
+        exper_config = SimpleNamespace(
+            device=object(),
+            XY_data=SimpleNamespace(pi_01_Du={"q1": 20e-9}),
+        )
+        readout_pulse_shaping = _load_readout_pulse_shaping(
+            {
+                "np": np,
+                "Exper_config": exper_config,
+                "Readout_pulse_shaping_sche": object(),
+                "ManualParameter": lambda name: name,
+                "n_s": 2,
+                "set_LO_frequency": lambda *args, **kwargs: lo_calls.append((args, kwargs)),
+                "pulse_preview": lambda *args: preview_calls.append(args),
+            }
+        )
+
+        result = readout_pulse_shaping(
+            Stark_amp=0.1,
+            Stark_Du=341e-9,
+            ring_down=159e-9,
+            xyf_LO=3.2e9,
+            xyf_start=3e9,
+            xyf_end=3.1e9,
+            pi_pulse_delay_time=500e-9,
+            delay_points=3,
+            f_points=3,
+            run=False,
+            q="q1",
+        )
+
+        self.assertEqual(result, (None, None, None))
+        self.assertEqual(lo_calls, [])
+        self.assertEqual(len(preview_calls), 1)
+
+    def test_readout_pulse_shaping_schedule_preserves_the_supplied_ringdown(self):
+        schedule_tree = _source_tree(ROOT / "Pulse_schedule_library.py")
+        schedule = _find_function(schedule_tree, "Readout_pulse_shaping_sche")
+        schedule_source = ast.get_source_segment(
+            (ROOT / "Pulse_schedule_library.py").read_text(encoding="utf-8"),
+            schedule,
+        )
+
+        self.assertNotIn("ring_down= Active_reset_buffer_time", schedule_source)
+        self.assertIn(
+            "Stark_pulse(sched,Stark_amp,Stark_Du,q,spec_pulse,ring_down",
+            schedule_source,
+        )
+
+    def test_measurement_metadata_records_selected_pulse_provenance(self):
+        captured = {}
+
+        class RawData:
+            data_save = {"saved": True}
+
+            def Run(self, **kwargs):
+                captured["run_kwargs"] = kwargs
+
+        def measurement_master(mission):
+            captured["mission"] = mission
+            return RawData()
+
+        exper_config = SimpleNamespace(
+            device=object(),
+            XY_data=SimpleNamespace(pi_01_Du={"q1": 20e-9}),
+            Acquisition_data=SimpleNamespace(IQ_g={"q1": (0.0, 0.0)}),
+            get_All_info=lambda q: captured.setdefault("info_q", q),
+        )
+        readout_pulse_shaping = _load_readout_pulse_shaping(
+            {
+                "np": np,
+                "Exper_config": exper_config,
+                "Anal_config": object(),
+                "Readout_pulse_shaping_sche": object(),
+                "ManualParameter": lambda name: name,
+                "meas_ctrl": object(),
+                "set_LO_frequency": lambda *args, **kwargs: "hardware-configuration",
+                "Measurement_Master": measurement_master,
+                "Data_processing": lambda: SimpleNamespace(Contrast_1Q=lambda *args: "processed"),
+                "Measurement_Save": lambda *args: "saved",
+                "datetime": datetime,
+            }
+        )
+        adapter = _load_selected_pulse_step_three_adapter(readout_pulse_shaping)
+        spec = self._valid_spec()
+
+        raw_data, processed_data, identifier = adapter(
+            spec,
+            xyf_LO=3.2e9,
+            xyf_start=3e9,
+            xyf_end=3.1e9,
+            pi_pulse_delay_time=500e-9,
+            delay_points=3,
+            f_points=3,
+            run=True,
+        )
+
+        self.assertIsInstance(raw_data, RawData)
+        self.assertEqual(processed_data, "processed")
+        self.assertIsNone(identifier)
+        metadata = captured["mission"]["add_kwargs"]
+        self.assertEqual(float(metadata["Stark_amp"]), spec["R_amp"])
+        self.assertEqual(float(metadata["Stark_Du"]), spec["R_pulse_time"])
+        self.assertEqual(float(metadata["ring_down"]), spec["ringdown"])
+        self.assertEqual(metadata["Stark_pulse_type"], spec["pulse_type"])
+        self.assertEqual(metadata["Stark_pulse_shape_info"], spec["pulse_shape_info"])
+        self.assertEqual(metadata["selected_T_op"], spec["T_op"])
+        self.assertEqual(
+            metadata["pulse_filter_calibration_source"], spec["calibration_source"]
+        )
+        self.assertEqual(
+            metadata["pulse_filter_calibration_pulse_type"],
+            spec["calibration_pulse_type"],
         )
 
 
