@@ -964,50 +964,41 @@ def Readout_pulse_shape_full_optimization(Monitor_args:dict,run:bool=True,q:str=
 
 #%% Step 2: Readout pulse filter
 
-# Analysis only. This proposes one pulse specification from a stored AC-Stark
-# calibration; it does not build or run a measurement schedule.
+# Analysis only. Direct mode is for model validation; filtered mode screens a
+# 2-D R_amp x T_op grid. Neither path constructs or runs a measurement schedule.
+pulse_filter_enabled = False
 pulse_filter_q = 'q0'
-pulse_filter_T_op = 500e-9
-# None uses Exper_config.Readout_data.R_amp[pulse_filter_q]. Otherwise provide
-# an explicit dimensionless Quantify/Qblox waveform amplitude.
-pulse_filter_R_amp = None
 pulse_filter_pulse_type = 'Gaussian'
 pulse_filter_pulse_shape_info = {}
-pulse_filter_n_max = 40
-pulse_filter_n_th = 1
 pulse_filter_time_step = 1e-9
-pulse_filter_duration_step = 1e-9
 # This device/readout-chain calibration source may differ from the candidate
 # pulse waveform. None deterministically uses the configured readout pulse type.
 pulse_filter_calibration_pulse_type = None
 
-pulse_filter_result = Readout_pulse_filter_from_ac_stark(
-    q=pulse_filter_q,
-    T_op=pulse_filter_T_op,
-    R_amp=pulse_filter_R_amp,
-    pulse_type=pulse_filter_pulse_type,
-    pulse_shape_info=pulse_filter_pulse_shape_info,
-    n_max=pulse_filter_n_max,
-    n_th=pulse_filter_n_th,
-    time_step=pulse_filter_time_step,
-    duration_step=pulse_filter_duration_step,
-    exper_config=Exper_config,
-    anal_config=Anal_config,
-    calibration_pulse_type=pulse_filter_calibration_pulse_type,
-)
-selected_pulse_spec = pulse_filter_result['selected_pulse_spec']
-selected_pulse_simulation = pulse_filter_result['selected_pulse_simulation']
+if not pulse_filter_enabled:
+    # Model-validation mode: simulate and later measure exactly these pulse
+    # parameters. None uses Exper_config.Readout_data.R_amp[pulse_filter_q].
+    pulse_filter_R_amp = None
+    pulse_filter_R_pulse_time = 341e-9
+    pulse_filter_T_op = 500e-9
 
-if selected_pulse_spec is None:
-    pulse_filter_candidate = pulse_filter_result['candidate']
-    print('Step 2 readout pulse filter: invalid')
-    print('q =', pulse_filter_q)
-    print('R_amp source =', 'Exper_config' if pulse_filter_R_amp is None else 'explicit')
-    print('T_op [ns] =', pulse_filter_T_op*1e9)
-    print('pulse type =', pulse_filter_pulse_type)
-    print('reason =', pulse_filter_candidate['reason'])
-else:
-    print('Step 2 readout pulse filter: valid')
+    pulse_filter_result = Readout_pulse_filter_from_ac_stark(
+        q=pulse_filter_q,
+        T_op=pulse_filter_T_op,
+        R_amp=pulse_filter_R_amp,
+        R_pulse_time=pulse_filter_R_pulse_time,
+        pulse_type=pulse_filter_pulse_type,
+        pulse_shape_info=pulse_filter_pulse_shape_info,
+        time_step=pulse_filter_time_step,
+        exper_config=Exper_config,
+        anal_config=Anal_config,
+        calibration_pulse_type=pulse_filter_calibration_pulse_type,
+        filter_enabled=False,
+    )
+    selected_pulse_spec = pulse_filter_result['selected_pulse_spec']
+    selected_pulse_simulation = pulse_filter_result['selected_pulse_simulation']
+
+    print('Step 2 direct photon simulation:')
     print('q =', selected_pulse_spec['q'])
     print('R_amp =', selected_pulse_spec['R_amp'], '('+selected_pulse_spec['R_amp_source']+')')
     print('T_op [ns] =', selected_pulse_spec['T_op']*1e9)
@@ -1016,7 +1007,44 @@ else:
     print('ringdown [ns] =', selected_pulse_spec['ringdown']*1e9)
     print('n_peak =', selected_pulse_spec['n_peak'])
     print('n_residual =', selected_pulse_spec['n_residual'])
-    print('reason =', selected_pulse_spec['reason'])
+    Visualize().Readout_photon_simulation(
+        selected_pulse_simulation,
+        pulse_filter_result['photon_simulation_args'],
+    )
+else:
+    # Parameter-screening mode: each R_amp x T_op pair searches for its
+    # longest duration satisfying n_peak <= n_max and n_residual <= n_th.
+    pulse_filter_R_amp_list = [0.05, 0.1]
+    pulse_filter_T_op_list = [400e-9, 500e-9]
+    pulse_filter_n_max = 40
+    pulse_filter_n_th = 1
+    pulse_filter_duration_step = 1e-9
+
+    pulse_filter_result = Readout_pulse_filter_from_ac_stark(
+        q=pulse_filter_q,
+        R_amp_list=pulse_filter_R_amp_list,
+        T_op_list=pulse_filter_T_op_list,
+        pulse_type=pulse_filter_pulse_type,
+        pulse_shape_info=pulse_filter_pulse_shape_info,
+        n_max=pulse_filter_n_max,
+        n_th=pulse_filter_n_th,
+        time_step=pulse_filter_time_step,
+        duration_step=pulse_filter_duration_step,
+        exper_config=Exper_config,
+        anal_config=Anal_config,
+        calibration_pulse_type=pulse_filter_calibration_pulse_type,
+        filter_enabled=True,
+    )
+    selected_pulse_spec = pulse_filter_result['selected_pulse_spec']
+    selected_pulse_simulation = pulse_filter_result['selected_pulse_simulation']
+    pulse_filter_pre_screen = pulse_filter_result['pre_screen_result']
+    print('Step 2 readout pulse filter:')
+    print('q =', pulse_filter_q)
+    print('R_amp samples =', pulse_filter_R_amp_list)
+    print('T_op samples [ns] =', [value*1e9 for value in pulse_filter_T_op_list])
+    print('pulse type =', pulse_filter_pulse_type)
+    print('valid candidates =', len(pulse_filter_pre_screen['valid_candidates']))
+    print('rejected candidates =', len(pulse_filter_pre_screen['rejected_candidates']))
 
 
 #%% Readout_pulse_shaping -------------------------------------------------------------------------------------------------------------------------
@@ -1060,8 +1088,21 @@ def Readout_pulse_shaping_from_selected_pulse_spec(
         )
     if selected_pulse_spec["can_use"] is not True:
         raise ValueError("Step 3 requires selected_pulse_spec['can_use'] to be True.")
-    if selected_pulse_spec["status"] != "valid":
-        raise ValueError("Step 3 requires selected_pulse_spec['status'] to be 'valid'.")
+    filter_enabled = selected_pulse_spec.get("filter_enabled", True)
+    selection_mode = selected_pulse_spec.get("selection_mode", "filtered")
+    if filter_enabled:
+        if selected_pulse_spec["status"] != "valid":
+            raise ValueError("Step 3 requires a filtered selected_pulse_spec with status 'valid'.")
+        if "filter_passed" in selected_pulse_spec and selected_pulse_spec["filter_passed"] is not True:
+            raise ValueError("Step 3 requires filtered selected_pulse_spec['filter_passed'] to be True.")
+    elif (
+        selection_mode != "direct"
+        or selected_pulse_spec["status"] != "direct"
+        or selected_pulse_spec.get("filter_passed") is not None
+    ):
+        raise ValueError(
+            "Step 3 requires an unfiltered selected_pulse_spec with direct selection semantics."
+        )
 
     q = selected_pulse_spec["q"]
     if not isinstance(q, str) or not q:

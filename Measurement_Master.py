@@ -596,41 +596,53 @@ def Readout_pulse_shape_photon_pre_screen(
 def Readout_pulse_filter_from_ac_stark(
     *,
     q: str,
-    T_op: float,
-    R_amp: float | None,
-    pulse_type: str,
-    pulse_shape_info: dict[str, Any] | None,
-    n_max: float,
-    n_th: float,
-    time_step: float,
-    duration_step: float,
+    T_op: float | None = None,
+    R_amp: float | None = None,
+    R_pulse_time: float | None = None,
+    pulse_type: str = "Square",
+    pulse_shape_info: dict[str, Any] | None = None,
+    n_max: float | None = None,
+    n_th: float | None = None,
+    time_step: float = 1e-9,
+    duration_step: float | None = None,
     exper_config,
     anal_config,
     calibration_pulse_type: str | None = None,
+    filter_enabled: bool = True,
+    R_amp_list: list[float] | None = None,
+    T_op_list: list[float] | None = None,
 ) -> dict[str, Any]:
-    """Propose one analysis-only readout pulse from stored AC-Stark calibration.
+    """Simulate or screen readout pulses using stored AC-Stark calibration.
 
-    The function performs no schedule construction or hardware action.  A
-    calibration waveform source may be selected independently from the
-    user-selected candidate pulse shape; when omitted, the configured readout
-    pulse type is used deterministically.
+    ``filter_enabled=False`` is direct model validation: it simulates the
+    requested ``R_amp`` and ``R_pulse_time`` exactly, with
+    ``ringdown = T_op - R_pulse_time``.  Photon limits are returned as
+    diagnostics but never reject or alter that pulse.
+
+    ``filter_enabled=True`` reuses the duration-search pre-screen.  It accepts
+    a one-dimensional ``R_amp_list`` and ``T_op_list`` and returns the full
+    Cartesian candidate table.  A single input pair retains the historical
+    ``selected_pulse_spec`` convenience result.  This function only performs
+    offline analysis; it never constructs or runs a schedule.
     """
-    T_op = _require_positive("T_op", T_op)
     readout_data = exper_config.Readout_data
-    if R_amp is None:
-        try:
-            selected_R_amp = float(readout_data.R_amp[q])
-        except KeyError as error:
-            raise KeyError(
-                f"Missing configured readout amplitude for qubit {q!r} in "
-                "Exper_config.Readout_data.R_amp."
-            ) from error
-        R_amp_source = "Exper_config"
-    else:
-        selected_R_amp = float(R_amp)
-        R_amp_source = "explicit"
-    if not np.isfinite(selected_R_amp):
-        raise ValueError(f"R_amp must be finite; got {selected_R_amp!r}.")
+
+    def _resolve_R_amp(value: float | None) -> tuple[float, str]:
+        if value is None:
+            try:
+                resolved = float(readout_data.R_amp[q])
+            except KeyError as error:
+                raise KeyError(
+                    f"Missing configured readout amplitude for qubit {q!r} in "
+                    "Exper_config.Readout_data.R_amp."
+                ) from error
+            source = "Exper_config"
+        else:
+            resolved = float(value)
+            source = "explicit"
+        if not np.isfinite(resolved):
+            raise ValueError(f"R_amp must be finite; got {resolved!r}.")
+        return resolved, source
 
     try:
         configured_pulse_type = readout_data.pulse_type[q]
@@ -669,36 +681,163 @@ def Readout_pulse_filter_from_ac_stark(
     photon_parameters = Readout_photon_parameters_from_ac_stark(
         ac_info, R_F=readout_frequency
     )
-    photon_simulation_args = {
+
+    if not isinstance(pulse_type, str) or not pulse_type:
+        raise ValueError("pulse_type must be a non-empty supported pulse-type string.")
+    pulse_shape_info = {} if pulse_shape_info is None else pulse_shape_info
+    if not isinstance(pulse_shape_info, dict):
+        raise TypeError("pulse_shape_info must be a dict.")
+    time_step = _require_positive("time_step", time_step)
+
+    common_simulation_args = {
         "kappa": photon_parameters["kappa"],
         "delta_ge": photon_parameters["delta_ge"],
         "drive_scale": photon_parameters["drive_scale"],
-        "n_max": float(n_max),
-        "n_th": float(n_th),
-        "T0": T_op,
-        "time_step": _require_positive("time_step", time_step),
-        "duration_step": _require_positive("duration_step", duration_step),
+        "time_step": time_step,
         "pulse_type": pulse_type,
-        "pulse_shape_info": {} if pulse_shape_info is None else pulse_shape_info,
+        "pulse_shape_info": pulse_shape_info,
         "frequency_unit": photon_parameters["frequency_unit"],
-        "store_trajectory": False,
     }
-    pre_screen_result = Readout_pulse_shape_photon_pre_screen(
-        [selected_R_amp], [T_op], photon_simulation_args
-    )
-    candidate_table = pre_screen_result.get("candidate_table", [])
-    if len(candidate_table) != 1:
-        raise RuntimeError(
-            "The single-R_amp/single-T_op pulse filter expected exactly one candidate; "
-            f"received {len(candidate_table)}."
+
+    def _calibration_provenance() -> dict[str, Any]:
+        return {
+            "q": q,
+            "pulse_type": pulse_type,
+            "pulse_shape_info": pulse_shape_info,
+            "calibration_source": photon_parameters["calibration_source"],
+            "calibration_pulse_type": calibration_pulse_type,
+            "calibration_readout_frequency": readout_frequency,
+        }
+
+    if not filter_enabled:
+        T_op = _require_positive("T_op", T_op)
+        R_pulse_time = _require_positive("R_pulse_time", R_pulse_time)
+        if R_pulse_time > T_op:
+            raise ValueError("R_pulse_time must be less than or equal to T_op in direct mode.")
+        selected_R_amp, R_amp_source = _resolve_R_amp(R_amp)
+        ringdown = float(T_op - R_pulse_time)
+        # The simulator requires a positive threshold, but direct mode must not
+        # use it as a constraint.  A finite maximum keeps the simulator's
+        # diagnostics well-defined while the returned spec has direct semantics.
+        direct_simulation_args = dict(
+            common_simulation_args,
+            n_max=None,
+            n_th=np.finfo(float).max,
+            T0=T_op,
+            store_trajectory=True,
         )
-    candidate = candidate_table[0]
+        simulation = Readout_pulse_shape_photon_filter(
+            selected_R_amp, R_pulse_time, direct_simulation_args
+        )
+        n_g_T0 = float(simulation["n_g_T0"])
+        n_e_T0 = float(simulation["n_e_T0"])
+        selected_pulse_spec = dict(
+            _calibration_provenance(),
+            R_amp=selected_R_amp,
+            R_amp_source=R_amp_source,
+            T_op=T_op,
+            R_pulse_time=R_pulse_time,
+            ringdown=ringdown,
+            n_peak=float(simulation["n_peak"]),
+            n_g_T0=n_g_T0,
+            n_e_T0=n_e_T0,
+            n_residual=max(n_g_T0, n_e_T0),
+            n_max=None if n_max is None else float(n_max),
+            n_th=None if n_th is None else float(n_th),
+            filter_enabled=False,
+            selection_mode="direct",
+            filter_passed=None,
+            status="direct",
+            can_use=True,
+            reason="direct_simulation",
+        )
+        display_simulation_args = dict(
+            direct_simulation_args,
+            n_max=selected_pulse_spec["n_max"],
+            n_th=selected_pulse_spec["n_th"],
+        )
+        return {
+            "filter_enabled": False,
+            "selection_mode": "direct",
+            "photon_simulation_args": display_simulation_args,
+            "pre_screen_result": None,
+            "candidate": selected_pulse_spec,
+            "selected_pulse_spec": selected_pulse_spec,
+            "selected_pulse_simulation": simulation,
+        }
+
+    if n_max is None or n_th is None:
+        raise ValueError("Filtered mode requires finite positive n_max and n_th constraints.")
+    n_max = _require_positive("n_max", n_max)
+    n_th = _require_positive("n_th", n_th)
+    duration_step = _require_positive(
+        "duration_step", time_step if duration_step is None else duration_step
+    )
+    if R_amp_list is None:
+        selected_R_amp, R_amp_source = _resolve_R_amp(R_amp)
+        R_amp_samples = [selected_R_amp]
+    else:
+        R_amp_samples = np.asarray(R_amp_list, dtype=float)
+        if R_amp_samples.ndim != 1 or R_amp_samples.size == 0 or not np.all(np.isfinite(R_amp_samples)):
+            raise ValueError("R_amp_list must be a non-empty one-dimensional list of finite values.")
+        R_amp_samples = R_amp_samples.tolist()
+        R_amp_source = "R_amp_list"
+    if T_op_list is None:
+        T_op = _require_positive("T_op", T_op)
+        T_op_samples = [T_op]
+    else:
+        T_op_samples = np.asarray(T_op_list, dtype=float)
+        if T_op_samples.ndim != 1 or T_op_samples.size == 0:
+            raise ValueError("T_op_list must be a non-empty one-dimensional list.")
+        T_op_samples = T_op_samples.tolist()
+
+    photon_simulation_args = dict(
+        common_simulation_args,
+        n_max=n_max,
+        n_th=n_th,
+        T0=float(np.max(T_op_samples)),
+        duration_step=duration_step,
+        store_trajectory=False,
+    )
+    pre_screen_result = Readout_pulse_shape_photon_pre_screen(
+        R_amp_samples, T_op_samples, photon_simulation_args
+    )
+
+    def _filtered_candidate(candidate: dict[str, Any]) -> dict[str, Any]:
+        enriched = dict(candidate, **_calibration_provenance())
+        enriched.update(
+            n_max=n_max,
+            n_th=n_th,
+            filter_enabled=True,
+            selection_mode="filtered",
+            filter_passed=bool(candidate.get("can_use", False)),
+        )
+        if "n_g_T0" in enriched and "n_e_T0" in enriched:
+            enriched["n_residual"] = max(float(enriched["n_g_T0"]), float(enriched["n_e_T0"]))
+        return enriched
+
+    enriched_table = [_filtered_candidate(candidate) for candidate in pre_screen_result["candidate_table"]]
+    enriched_valid = [candidate for candidate in enriched_table if candidate["can_use"]]
+    enriched_rejected = [candidate for candidate in enriched_table if not candidate["can_use"]]
+    pre_screen_result = dict(
+        pre_screen_result,
+        candidate_table=enriched_table,
+        valid_candidates=enriched_valid,
+        rejected_candidates=enriched_rejected,
+    )
     result = {
+        "filter_enabled": True,
+        "selection_mode": "filtered",
+        "photon_simulation_args": photon_simulation_args,
         "pre_screen_result": pre_screen_result,
-        "candidate": candidate,
+        "candidate": enriched_table[0] if len(enriched_table) == 1 else None,
         "selected_pulse_spec": None,
         "selected_pulse_simulation": None,
     }
+    if len(enriched_table) != 1:
+        return result
+
+    candidate = enriched_table[0]
     if not candidate.get("can_use", False):
         return result
 
@@ -707,37 +846,35 @@ def Readout_pulse_filter_from_ac_stark(
     final_simulation_args = dict(photon_simulation_args, store_trajectory=True)
     final_simulation_args.pop("duration_step", None)
     final_simulation = Readout_pulse_shape_photon_filter(
-        selected_R_amp, candidate["R_pulse_time"], final_simulation_args
+        float(candidate["R_amp"]), float(candidate["R_pulse_time"]), final_simulation_args
     )
     if not final_simulation.get("can_use", False):
-        result["candidate"] = final_simulation
+        result["candidate"] = _filtered_candidate(final_simulation)
         result["selected_pulse_simulation"] = final_simulation
         return result
 
     n_g_T0 = float(final_simulation["n_g_T0"])
     n_e_T0 = float(final_simulation["n_e_T0"])
-    selected_pulse_spec = {
-        "q": q,
-        "R_amp": selected_R_amp,
-        "R_amp_source": R_amp_source,
-        "T_op": T_op,
-        "R_pulse_time": float(candidate["R_pulse_time"]),
-        "ringdown": float(candidate["ringdown"]),
-        "pulse_type": pulse_type,
-        "pulse_shape_info": photon_simulation_args["pulse_shape_info"],
-        "n_peak": float(final_simulation["n_peak"]),
-        "n_g_T0": n_g_T0,
-        "n_e_T0": n_e_T0,
-        "n_residual": max(n_g_T0, n_e_T0),
-        "n_max": photon_simulation_args["n_max"],
-        "n_th": photon_simulation_args["n_th"],
-        "status": final_simulation["status"],
-        "can_use": final_simulation["can_use"],
-        "reason": final_simulation["reason"],
-        "calibration_source": photon_parameters["calibration_source"],
-        "calibration_pulse_type": calibration_pulse_type,
-        "calibration_readout_frequency": readout_frequency,
-    }
+    selected_pulse_spec = dict(
+        _calibration_provenance(),
+        R_amp=float(candidate["R_amp"]),
+        R_amp_source=R_amp_source,
+        T_op=float(candidate["T_op"]),
+        R_pulse_time=float(candidate["R_pulse_time"]),
+        ringdown=float(candidate["ringdown"]),
+        n_peak=float(final_simulation["n_peak"]),
+        n_g_T0=n_g_T0,
+        n_e_T0=n_e_T0,
+        n_residual=max(n_g_T0, n_e_T0),
+        n_max=n_max,
+        n_th=n_th,
+        filter_enabled=True,
+        selection_mode="filtered",
+        filter_passed=True,
+        status="valid",
+        can_use=True,
+        reason=final_simulation["reason"],
+    )
     result["selected_pulse_spec"] = selected_pulse_spec
     result["selected_pulse_simulation"] = final_simulation
     return result
@@ -3060,6 +3197,20 @@ class Visualize():
                     pass
                 else:
                     fig.savefig(Save_graph_path+"Readout_photon_simulation_validation"+'_'+id+'.png', pad_inches=0.1, bbox_inches='tight', format='png',dpi=1000)
+            return fig,axis
+
+        def Readout_photon_simulation(self,simulation_result,Photon_simulation_args,Save=False,Save_graph_path='',id=None):
+            """Plot a direct model-validation trajectory without filter constraints."""
+            fig,axis= Readout_photon_evolution_plot(
+                simulation_result,
+                Photon_simulation_args,
+                show_constraints=False,
+            )
+            if Save:
+                if id ==None:
+                    pass
+                else:
+                    fig.savefig(Save_graph_path+"Readout_photon_simulation"+'_'+id+'.png', pad_inches=0.1, bbox_inches='tight', format='png',dpi=1000)
             return fig,axis
 
         def Readout_photon_validation_waveform(self,waveform_comparison,Save,Save_graph_path,id):

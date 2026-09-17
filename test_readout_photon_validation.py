@@ -533,8 +533,141 @@ class TestReadoutPulseFilterFromAcStark(unittest.TestCase):
         with self.assertRaisesRegex(KeyError, "legacy wiring_att alone"):
             self._run_filter()
 
+    def test_direct_mode_retains_the_exact_user_pulse_without_duration_search(self):
+        def threshold_failing_final_filter(r_amp, pulse_time, simulation_args):
+            self.final_filter_calls.append((r_amp, pulse_time, simulation_args))
+            return {
+                "n_peak": 3.0,
+                "n_g_T0": 0.3,
+                "n_e_T0": 0.4,
+                "status": "invalid",
+                "can_use": False,
+                "reason": "threshold_not_met",
+                "trajectory": {
+                    "time": np.asarray([0.0, 70e-9, 100e-9]),
+                    "envelope": np.asarray([0.0, 0.05, 0.0]),
+                    "n_g": np.asarray([0.0, 3.0, 0.3]),
+                    "n_e": np.asarray([0.0, 2.0, 0.4]),
+                },
+            }
+
+        self.filter = _load_pulse_filter_from_ac_stark(
+            lambda ac_info, R_F: {
+                "kappa": 11.0,
+                "delta_ge": 12.0,
+                "drive_scale": 13.0,
+                "calibration_source": "photon_number_per_R_amp2",
+                "frequency_unit": "rad/s",
+            },
+            lambda *args: self.fail("direct mode must not start a duration search"),
+            threshold_failing_final_filter,
+        )
+        result = self.filter(
+            q="q1",
+            T_op=100e-9,
+            R_amp=0.05,
+            R_pulse_time=70e-9,
+            pulse_type="Gaussian",
+            pulse_shape_info={"sigma": 10e-9},
+            # These deliberately fail the filter thresholds.  Direct mode is
+            # model validation, not parameter screening.
+            n_max=1,
+            n_th=0.1,
+            time_step=1e-9,
+            exper_config=self.exper_config,
+            anal_config=self.anal_config,
+            filter_enabled=False,
+        )
+
+        spec = result["selected_pulse_spec"]
+        self.assertEqual(self.pre_screen_calls, [])
+        self.assertEqual(self.final_filter_calls[0][0], 0.05)
+        self.assertEqual(self.final_filter_calls[0][1], 70e-9)
+        self.assertNotIn("duration_step", self.final_filter_calls[0][2])
+        self.assertEqual(spec["R_amp"], 0.05)
+        self.assertEqual(spec["R_pulse_time"], 70e-9)
+        self.assertAlmostEqual(spec["ringdown"], 30e-9)
+        self.assertEqual(spec["selection_mode"], "direct")
+        self.assertFalse(spec["filter_enabled"])
+        self.assertIsNone(spec["filter_passed"])
+        self.assertEqual(spec["status"], "direct")
+        self.assertTrue(spec["can_use"])
+        self.assertEqual(
+            set(result["selected_pulse_simulation"]["trajectory"]),
+            {"time", "envelope", "n_g", "n_e"},
+        )
+
+    def test_direct_mode_rejects_timing_outside_the_operation_window(self):
+        with self.assertRaisesRegex(ValueError, "R_pulse_time.*T_op"):
+            self.filter(
+                q="q1",
+                T_op=100e-9,
+                R_amp=0.05,
+                R_pulse_time=101e-9,
+                pulse_type="Gaussian",
+                pulse_shape_info={},
+                n_max=40,
+                n_th=1,
+                time_step=1e-9,
+                exper_config=self.exper_config,
+                anal_config=self.anal_config,
+                filter_enabled=False,
+            )
+        self.assertEqual(self.final_filter_calls, [])
+
 
 class TestReadoutPulseFilterRealSimulationPath(unittest.TestCase):
+    def test_direct_mode_real_simulation_retains_user_duration_and_trajectory(self):
+        filter_from_ac_stark = _load_real_pulse_filter_from_ac_stark()
+        readout_frequency = 5.99625e9
+        exper_config = SimpleNamespace(
+            Readout_data=SimpleNamespace(
+                R_amp={"q1": 0.01},
+                R_F={"q1": readout_frequency},
+                pulse_type={"q1": "Square"},
+            )
+        )
+        anal_config = SimpleNamespace(
+            Readout_data=SimpleNamespace(
+                ac_Stark={
+                    "q1": {
+                        "Square": {
+                            "kc": 1.43e6,
+                            "ki": 0.074e6,
+                            "X_eff": 1.3709e6,
+                            "f_eff_bare": readout_frequency,
+                            "photon_number_per_R_amp2": 1.0,
+                        }
+                    }
+                }
+            )
+        )
+
+        result = filter_from_ac_stark(
+            q="q1",
+            T_op=50e-9,
+            R_amp=0.01,
+            R_pulse_time=20e-9,
+            pulse_type="Square",
+            pulse_shape_info={},
+            n_max=1e-12,
+            n_th=1e-12,
+            time_step=1e-9,
+            exper_config=exper_config,
+            anal_config=anal_config,
+            filter_enabled=False,
+        )
+
+        spec = result["selected_pulse_spec"]
+        self.assertEqual(spec["R_pulse_time"], 20e-9)
+        self.assertAlmostEqual(spec["ringdown"], 30e-9)
+        self.assertEqual(spec["status"], "direct")
+        self.assertTrue(spec["can_use"])
+        self.assertEqual(
+            set(result["selected_pulse_simulation"]["trajectory"]),
+            {"time", "envelope", "n_g", "n_e"},
+        )
+
     def test_valid_candidate_runs_final_simulation_without_search_only_duration_step(self):
         filter_from_ac_stark = _load_real_pulse_filter_from_ac_stark()
         readout_frequency = 5.99625e9
@@ -581,6 +714,106 @@ class TestReadoutPulseFilterRealSimulationPath(unittest.TestCase):
             set(result["selected_pulse_simulation"]["trajectory"]),
             {"time", "envelope", "n_g", "n_e"},
         )
+
+    def test_filtered_mode_accepts_two_dimensional_amplitude_and_operation_time_grid(self):
+        filter_from_ac_stark = _load_real_pulse_filter_from_ac_stark()
+        readout_frequency = 5.99625e9
+        exper_config = SimpleNamespace(
+            Readout_data=SimpleNamespace(
+                R_amp={"q1": 0.01},
+                R_F={"q1": readout_frequency},
+                pulse_type={"q1": "Square"},
+            )
+        )
+        anal_config = SimpleNamespace(
+            Readout_data=SimpleNamespace(
+                ac_Stark={
+                    "q1": {
+                        "Square": {
+                            "kc": 1.43e6,
+                            "ki": 0.074e6,
+                            "X_eff": 1.3709e6,
+                            "f_eff_bare": readout_frequency,
+                            "photon_number_per_R_amp2": 1.0,
+                        }
+                    }
+                }
+            )
+        )
+
+        result = filter_from_ac_stark(
+            q="q1",
+            R_amp_list=[0.001, 0.01],
+            T_op_list=[30e-9, 50e-9],
+            pulse_type="Square",
+            pulse_shape_info={},
+            n_max=40,
+            n_th=1,
+            time_step=1e-9,
+            duration_step=1e-9,
+            exper_config=exper_config,
+            anal_config=anal_config,
+            filter_enabled=True,
+        )
+
+        pre_screen = result["pre_screen_result"]
+        self.assertEqual(len(pre_screen["candidate_table"]), 4)
+        self.assertEqual(pre_screen["valid_mask"].shape, (2, 2))
+        self.assertIn("valid_index", pre_screen)
+        self.assertIn("valid_parameter_array", pre_screen)
+        for candidate in pre_screen["valid_candidates"]:
+            self.assertTrue(candidate["filter_enabled"])
+            self.assertEqual(candidate["selection_mode"], "filtered")
+            self.assertTrue(candidate["filter_passed"])
+            self.assertLessEqual(candidate["n_peak"], candidate["n_max"])
+            self.assertLessEqual(candidate["n_residual"], candidate["n_th"])
+
+    def test_filtered_mode_keeps_photon_limits_as_hard_constraints(self):
+        filter_from_ac_stark = _load_real_pulse_filter_from_ac_stark()
+        readout_frequency = 5.99625e9
+        exper_config = SimpleNamespace(
+            Readout_data=SimpleNamespace(
+                R_amp={"q1": 0.01},
+                R_F={"q1": readout_frequency},
+                pulse_type={"q1": "Square"},
+            )
+        )
+        anal_config = SimpleNamespace(
+            Readout_data=SimpleNamespace(
+                ac_Stark={
+                    "q1": {
+                        "Square": {
+                            "kc": 1.43e6,
+                            "ki": 0.074e6,
+                            "X_eff": 1.3709e6,
+                            "f_eff_bare": readout_frequency,
+                            "photon_number_per_R_amp2": 1.0,
+                        }
+                    }
+                }
+            )
+        )
+
+        result = filter_from_ac_stark(
+            q="q1",
+            R_amp_list=[0.001, 0.01],
+            T_op_list=[30e-9, 50e-9],
+            pulse_type="Square",
+            pulse_shape_info={},
+            n_max=1e-12,
+            n_th=1e-12,
+            time_step=1e-9,
+            duration_step=1e-9,
+            exper_config=exper_config,
+            anal_config=anal_config,
+            filter_enabled=True,
+        )
+
+        pre_screen = result["pre_screen_result"]
+        self.assertEqual(len(pre_screen["valid_candidates"]), 0)
+        self.assertEqual(len(pre_screen["rejected_candidates"]), 4)
+        self.assertFalse(pre_screen["valid_mask"].any())
+        self.assertIsNone(result["selected_pulse_spec"])
 
 
 class TestSelectedPulseStepThreeIntegration(unittest.TestCase):
@@ -683,6 +916,26 @@ class TestSelectedPulseStepThreeIntegration(unittest.TestCase):
         self.assertEqual(forwarded["Stark_pulse_shape_info"], spec["pulse_shape_info"])
         self.assertEqual(forwarded["q"], spec["q"])
         self.assertIs(forwarded["selected_pulse_spec"], spec)
+
+    def test_direct_spec_is_accepted_and_mapped_exactly_to_step_three(self):
+        calls = []
+        adapter = _load_selected_pulse_step_three_adapter(
+            lambda **kwargs: calls.append(kwargs) or ("raw", "processed", "id")
+        )
+        spec = self._valid_spec()
+        spec.update(
+            status="direct",
+            selection_mode="direct",
+            filter_enabled=False,
+            filter_passed=None,
+        )
+
+        adapter(spec, xyf_LO=3.2e9, run=False)
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["Stark_amp"], spec["R_amp"])
+        self.assertEqual(calls[0]["Stark_Du"], spec["R_pulse_time"])
+        self.assertEqual(calls[0]["ring_down"], spec["ringdown"])
 
     def test_none_or_invalid_spec_is_rejected_before_existing_api_is_called(self):
         calls = []
@@ -1036,6 +1289,23 @@ class TestAcStarkPhotonScale(unittest.TestCase):
 
 
 class TestReadoutPhotonValidationComposition(unittest.TestCase):
+    def test_step_two_exposes_direct_and_filtered_modes_without_measurement_execution(self):
+        source = READOUT_OPTIMIZATION.read_text(encoding="utf-8")
+        step_two_source = source.split("#%% Step 2: Readout pulse filter", 1)[1].split(
+            "#%% Readout_pulse_shaping", 1
+        )[0]
+
+        self.assertIn("pulse_filter_enabled = False", step_two_source)
+        self.assertIn("pulse_filter_R_pulse_time", step_two_source)
+        self.assertIn("filter_enabled=False", step_two_source)
+        self.assertIn("Visualize().Readout_photon_simulation(", step_two_source)
+        self.assertIn("pulse_filter_R_amp_list", step_two_source)
+        self.assertIn("pulse_filter_T_op_list", step_two_source)
+        self.assertIn("filter_enabled=True", step_two_source)
+        self.assertNotIn("Readout_pulse_shape_full_optimization(", step_two_source)
+        self.assertNotIn("Readout_pulse_shaping(", step_two_source)
+        self.assertNotIn(".Run(", step_two_source)
+
     def test_step_two_pulse_filter_is_analysis_only_and_uses_stored_calibration(self):
         source = READOUT_OPTIMIZATION.read_text(encoding="utf-8")
         step_two_source = source.split("#%% Step 2: Readout pulse filter", 1)[1].split(
@@ -1194,6 +1464,33 @@ class TestReadoutPhotonEvolutionOverlay(unittest.TestCase):
         self.assertGreaterEqual(len(axis.lines), 5)
         self.assertEqual(len(axis.collections), 1)
         np.testing.assert_allclose(axis.collections[0].get_offsets()[:, 0], [5.0, 15.0])
+        plt.close(figure)
+
+    def test_direct_simulation_plot_hides_filter_constraint_guides(self):
+        plot = _load_photon_evolution_plot()
+        simulation_result = {
+            "R_amp": 0.1,
+            "R_pulse_time": 20e-9,
+            "trajectory": {
+                "time": np.asarray([0.0, 10e-9, 20e-9, 30e-9]),
+                "n_g": np.asarray([0.0, 1.0, 2.0, 0.5]),
+                "n_e": np.asarray([0.0, 0.8, 1.5, 0.4]),
+            },
+        }
+        photon_args = {"T0": 30e-9, "n_th": 0.1, "n_max": 3.0}
+
+        original_show = plt.show
+        plt.show = lambda: None
+        try:
+            figure, axis = plot(simulation_result, photon_args, show_constraints=False)
+        finally:
+            plt.show = original_show
+
+        labels = [line.get_label() for line in axis.lines]
+        self.assertNotIn(r"$n_{\rm max}$", labels)
+        self.assertNotIn(r"$n_{\rm th}$", labels)
+        self.assertIn(r"Simulation: $n_g(t)$", labels)
+        self.assertIn(r"Simulation: $n_e(t)$", labels)
         plt.close(figure)
 
 

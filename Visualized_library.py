@@ -5593,7 +5593,12 @@ def Cross_correlation_parity_plot(result):
 
 #%% Readout photon pre-screen plot
 
-def Readout_photon_evolution_plot(simulation_result,Photon_simulation_args,Experimental_photon_data=None):
+def Readout_photon_evolution_plot(
+        simulation_result,
+        Photon_simulation_args,
+        Experimental_photon_data=None,
+        show_constraints=True,
+):
     """Plot one simulated photon trajectory and optional calibrated photon data.
 
     ``simulation_result`` is returned by ``Readout_pulse_shape_photon_filter``.
@@ -5613,9 +5618,11 @@ def Readout_photon_evolution_plot(simulation_result,Photon_simulation_args,Exper
     axis.plot(time_ns,trajectory['n_e'],color='tab:orange',lw=2.2,linestyle='--',label=r'Simulation: $n_e(t)$')
     axis.axvline(R_pulse_time_in*1e9,color='black',linestyle=':',lw=1.4,label='Pulse end')
     axis.axvline(T0*1e9,color='gray',linestyle='--',lw=1.4,label=r'$T_0$')
-    if Photon_simulation_args.get('n_max') is not None:
-        axis.axhline(Photon_simulation_args['n_max'],color='tab:red',linestyle=':',lw=1.4,label=r'$n_{\rm max}$')
-    axis.axhline(Photon_simulation_args['n_th'],color='tab:green',linestyle='-.',lw=1.4,label=r'$n_{\rm th}$')
+    if show_constraints:
+        if Photon_simulation_args.get('n_max') is not None:
+            axis.axhline(Photon_simulation_args['n_max'],color='tab:red',linestyle=':',lw=1.4,label=r'$n_{\rm max}$')
+        if Photon_simulation_args.get('n_th') is not None:
+            axis.axhline(Photon_simulation_args['n_th'],color='tab:green',linestyle='-.',lw=1.4,label=r'$n_{\rm th}$')
 
     if Experimental_photon_data is not None:
         if 'time' not in Experimental_photon_data:
