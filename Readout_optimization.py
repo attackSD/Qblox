@@ -1090,71 +1090,61 @@ def Readout_pulse_shape_full_optimization(Monitor_args:dict,run:bool=True,q:str=
 
 
 
-Monitor_args = dict(ringdown   = 2*1e-6,
-                    shots      = 5000, 
-                    operation_time_start=1000*1e-9,
-                    operation_time_resolution=10*1e-9,
-                    R_amp_start=0.01,
-                    R_amp_end=0.05,
-                    ope_step=40,
-                    R_amp_points=41,
-                    )
+#%% Step 2: Readout pulse filter
 
-#%% Readout_pulse_shape_full_optimization with photon pre-screen
+# Analysis only. This proposes one pulse specification from a stored AC-Stark
+# calibration; it does not build or run a measurement schedule.
+pulse_filter_q = 'q0'
+pulse_filter_T_op = 500e-9
+# None uses Exper_config.Readout_data.R_amp[pulse_filter_q]. Otherwise provide
+# an explicit dimensionless Quantify/Qblox waveform amplitude.
+pulse_filter_R_amp = None
+pulse_filter_pulse_type = 'Gaussian'
+pulse_filter_pulse_shape_info = {}
+pulse_filter_n_max = 40
+pulse_filter_n_th = 1
+pulse_filter_time_step = 1e-9
+pulse_filter_duration_step = 1e-9
+# This device/readout-chain calibration source may differ from the candidate
+# pulse waveform. None deterministically uses the configured readout pulse type.
+pulse_filter_calibration_pulse_type = None
 
-# The full optimization tests every R_amp x T_op pair below. It first runs the
-# photon pre-screen and starts hardware only for valid pairs.
-R_amp_list=[0.01,0.02,0.03,0.04,0.05]
-T_op_list=[200e-9,300e-9,400e-9,500e-9]
+pulse_filter_result = Readout_pulse_filter_from_ac_stark(
+    q=pulse_filter_q,
+    T_op=pulse_filter_T_op,
+    R_amp=pulse_filter_R_amp,
+    pulse_type=pulse_filter_pulse_type,
+    pulse_shape_info=pulse_filter_pulse_shape_info,
+    n_max=pulse_filter_n_max,
+    n_th=pulse_filter_n_th,
+    time_step=pulse_filter_time_step,
+    duration_step=pulse_filter_duration_step,
+    exper_config=Exper_config,
+    anal_config=Anal_config,
+    calibration_pulse_type=pulse_filter_calibration_pulse_type,
+)
+selected_pulse_spec = pulse_filter_result['selected_pulse_spec']
+selected_pulse_simulation = pulse_filter_result['selected_pulse_simulation']
 
-use_ac_stark_calibration='Ac_info' in globals()
-if use_ac_stark_calibration:
-    # Ac_info is produced by the existing AC-Stark analysis cell above.
-    Ac_stark_photon_parameters=Readout_photon_parameters_from_ac_stark(Ac_info,
-                                                                         R_F=Ac_info['f_eff_bare'])
-    kappa=Ac_stark_photon_parameters['kappa']
-    delta_ge=Ac_stark_photon_parameters['delta_ge']
-    drive_scale=Ac_stark_photon_parameters['drive_scale']
+if selected_pulse_spec is None:
+    pulse_filter_candidate = pulse_filter_result['candidate']
+    print('Step 2 readout pulse filter: invalid')
+    print('q =', pulse_filter_q)
+    print('R_amp source =', 'Exper_config' if pulse_filter_R_amp is None else 'explicit')
+    print('T_op [ns] =', pulse_filter_T_op*1e9)
+    print('pulse type =', pulse_filter_pulse_type)
+    print('reason =', pulse_filter_candidate['reason'])
 else:
-    # Replace these manual placeholders when AC-Stark calibration is unavailable.
-    kappa=2*np.pi*5e6
-    delta_ge=2*np.pi*2.5e6
-    drive_scale=2*np.pi*25e6
-
-n_max=40
-n_th=1
-time_step=1e-9
-# The search checks candidate durations in these increments.
-duration_step=1e-9
-pulse_type='Smooth_Square'
-pulse_shape_info=dict(beta=5,tau_edge=8e-9)
-
-Photon_simulation_args=dict(kappa=kappa,
-                            delta_ge=delta_ge,
-                            drive_scale=drive_scale,
-                            n_max=n_max,
-                            n_th=n_th,
-                            time_step=time_step,
-                            duration_step=duration_step,
-                            pulse_type=pulse_type,
-                            pulse_shape_info=pulse_shape_info,
-                            frequency_unit='rad/s')
-
-Photon_pre_screen_result=Readout_pulse_shape_photon_pre_screen(R_amp_list,
-                                                                 T_op_list,
-                                                                 Photon_simulation_args)
-valid_parameter_array=Photon_pre_screen_result['valid_parameter_array']
-print('valid_parameter_array = [[R_amp, R_pulse_time], ...]')
-print(valid_parameter_array)
-
-Raw_data_collect_rpsfo, Process_data_rpsfo, id_rpsfo= Readout_pulse_shape_full_optimization(Monitor_args,
-                                                                                            Photon_simulation_result=Photon_pre_screen_result,
-                                                                                            R_amp_list=R_amp_list,
-                                                                                            T_op_list=T_op_list,
-                                                                                            run=True,
-                                                                                            q='q0',
-                                                                                            Save=True,
-                                                                                            Save_additional_args="PA_off")
+    print('Step 2 readout pulse filter: valid')
+    print('q =', selected_pulse_spec['q'])
+    print('R_amp =', selected_pulse_spec['R_amp'], '('+selected_pulse_spec['R_amp_source']+')')
+    print('T_op [ns] =', selected_pulse_spec['T_op']*1e9)
+    print('pulse type =', selected_pulse_spec['pulse_type'])
+    print('R_pulse_time [ns] =', selected_pulse_spec['R_pulse_time']*1e9)
+    print('ringdown [ns] =', selected_pulse_spec['ringdown']*1e9)
+    print('n_peak =', selected_pulse_spec['n_peak'])
+    print('n_residual =', selected_pulse_spec['n_residual'])
+    print('reason =', selected_pulse_spec['reason'])
 
 
 #%% Plot data: simulated photon evolution versus pulse-shaping experiment

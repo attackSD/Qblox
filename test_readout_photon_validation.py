@@ -169,6 +169,24 @@ def _load_ac_stark_photon_converter():
     return namespace["Readout_photon_parameters_from_ac_stark"]
 
 
+def _load_pulse_filter_from_ac_stark(converter, pre_screen, pulse_filter):
+    tree = _source_tree(MEASUREMENT_MASTER)
+    require_positive = _find_function(tree, "_require_positive")
+    function = _find_function(tree, "Readout_pulse_filter_from_ac_stark")
+    namespace = {
+        "np": np,
+        "Any": object,
+        "Readout_photon_parameters_from_ac_stark": converter,
+        "Readout_pulse_shape_photon_pre_screen": pre_screen,
+        "Readout_pulse_shape_photon_filter": pulse_filter,
+    }
+    exec(
+        compile(ast.Module(body=[require_positive, function], type_ignores=[]), str(MEASUREMENT_MASTER), "exec"),
+        namespace,
+    )
+    return namespace["Readout_pulse_filter_from_ac_stark"]
+
+
 def _configs():
     configured_calibration = {
         "kc": 3.0e6,
@@ -293,6 +311,181 @@ class TestReadoutPhotonValidationResolver(unittest.TestCase):
                 self.anal_config,
                 calibration_pulse_type="Gaussian",
             )
+
+
+class TestReadoutPulseFilterFromAcStark(unittest.TestCase):
+    def setUp(self):
+        self.ac_info = {
+            "kc": 1.43e6,
+            "ki": 0.074e6,
+            "X_eff": 1.3709e6,
+            "f_eff_bare": 5.99625e9,
+            "f01_bare": 5.0e9,
+            "photon_number_per_R_amp2": 728.0,
+        }
+        self.exper_config = SimpleNamespace(
+            Readout_data=SimpleNamespace(
+                R_amp={"q1": 0.07},
+                R_F={"q1": 5.99625e9},
+                pulse_type={"q1": "Smooth_Square"},
+            )
+        )
+        self.anal_config = SimpleNamespace(
+            Readout_data=SimpleNamespace(ac_Stark={"q1": {"Smooth_Square": self.ac_info}})
+        )
+        self.converter_calls = []
+        self.pre_screen_calls = []
+        self.final_filter_calls = []
+
+        def converter(ac_info, R_F):
+            self.converter_calls.append((ac_info, R_F))
+            return {
+                "kappa": 11.0,
+                "delta_ge": 12.0,
+                "drive_scale": 13.0,
+                "calibration_source": "photon_number_per_R_amp2",
+                "frequency_unit": "rad/s",
+            }
+
+        def pre_screen(r_amp_list, t_op_list, simulation_args):
+            self.pre_screen_calls.append((r_amp_list, t_op_list, simulation_args))
+            return {
+                "candidate_table": [
+                    {
+                        "R_amp": r_amp_list[0],
+                        "R_pulse_time": 60e-9,
+                        "T_op": t_op_list[0],
+                        "ringdown": t_op_list[0] - 60e-9,
+                        "n_peak": 3.0,
+                        "n_g_T0": 0.3,
+                        "n_e_T0": 0.4,
+                        "status": "valid",
+                        "can_use": True,
+                        "reason": "threshold_met",
+                    }
+                ],
+                "valid_candidates": [],
+            }
+
+        def final_filter(r_amp, pulse_time, simulation_args):
+            self.final_filter_calls.append((r_amp, pulse_time, simulation_args))
+            return {
+                "n_peak": 3.0,
+                "n_g_T0": 0.3,
+                "n_e_T0": 0.4,
+                "status": "valid",
+                "can_use": True,
+                "reason": "threshold_met",
+                "trajectory": {
+                    "time": np.asarray([0.0, 60e-9, 100e-9]),
+                    "envelope": np.asarray([0.0, 0.07, 0.0]),
+                    "n_g": np.asarray([0.0, 3.0, 0.3]),
+                    "n_e": np.asarray([0.0, 2.0, 0.4]),
+                },
+            }
+
+        self.filter = _load_pulse_filter_from_ac_stark(converter, pre_screen, final_filter)
+
+    def _run_filter(self, r_amp=None):
+        return self.filter(
+            q="q1",
+            T_op=100e-9,
+            R_amp=r_amp,
+            pulse_type="Gaussian",
+            pulse_shape_info={"sigma": 10e-9},
+            n_max=40,
+            n_th=1,
+            time_step=1e-9,
+            duration_step=1e-9,
+            exper_config=self.exper_config,
+            anal_config=self.anal_config,
+        )
+
+    def test_uses_stored_ac_stark_calibration_to_construct_simulation_args(self):
+        self._run_filter()
+
+        self.assertEqual(self.converter_calls, [(self.ac_info, 5.99625e9)])
+        simulation_args = self.pre_screen_calls[0][2]
+        self.assertEqual(simulation_args["kappa"], 11.0)
+        self.assertEqual(simulation_args["delta_ge"], 12.0)
+        self.assertEqual(simulation_args["drive_scale"], 13.0)
+        self.assertEqual(simulation_args["pulse_type"], "Gaussian")
+
+    def test_none_amplitude_uses_current_experiment_configuration(self):
+        result = self._run_filter(r_amp=None)
+
+        self.assertEqual(self.pre_screen_calls[0][0], [0.07])
+        self.assertEqual(result["selected_pulse_spec"]["R_amp_source"], "Exper_config")
+
+    def test_explicit_amplitude_overrides_current_experiment_configuration(self):
+        result = self._run_filter(r_amp=0.05)
+
+        self.assertEqual(self.pre_screen_calls[0][0], [0.05])
+        self.assertEqual(result["selected_pulse_spec"]["R_amp_source"], "explicit")
+
+    def test_valid_candidate_returns_specification_and_final_trajectory(self):
+        result = self._run_filter()
+        spec = result["selected_pulse_spec"]
+
+        for key in (
+            "q", "R_amp", "R_amp_source", "T_op", "R_pulse_time", "ringdown",
+            "pulse_type", "pulse_shape_info", "n_peak", "n_g_T0", "n_e_T0",
+            "n_residual", "n_max", "n_th", "status", "can_use", "reason",
+            "calibration_source", "calibration_pulse_type",
+        ):
+            self.assertIn(key, spec)
+        self.assertTrue(spec["can_use"])
+        self.assertEqual(spec["ringdown"], 40e-9)
+        self.assertTrue(self.final_filter_calls[0][2]["store_trajectory"])
+        self.assertEqual(set(result["selected_pulse_simulation"]["trajectory"]), {"time", "envelope", "n_g", "n_e"})
+
+    def test_invalid_candidate_does_not_create_usable_selected_specification(self):
+        def invalid_pre_screen(r_amp_list, t_op_list, simulation_args):
+            return {
+                "candidate_table": [
+                    {
+                        "R_amp": r_amp_list[0],
+                        "R_pulse_time": None,
+                        "T_op": t_op_list[0],
+                        "ringdown": None,
+                        "status": "invalid",
+                        "can_use": False,
+                        "reason": "no_readout_duration_meets_n_th_at_T_op",
+                    }
+                ],
+                "valid_candidates": [],
+            }
+
+        self.filter = _load_pulse_filter_from_ac_stark(
+            lambda ac_info, R_F: {
+                "kappa": 11.0,
+                "delta_ge": 12.0,
+                "drive_scale": 13.0,
+                "calibration_source": "photon_number_per_R_amp2",
+                "frequency_unit": "rad/s",
+            },
+            invalid_pre_screen,
+            lambda *args, **kwargs: self.fail("final trajectory must not run for an invalid candidate"),
+        )
+
+        result = self._run_filter()
+
+        self.assertIsNone(result["selected_pulse_spec"])
+        self.assertIsNone(result["selected_pulse_simulation"])
+        self.assertEqual(result["candidate"]["reason"], "no_readout_duration_meets_n_th_at_T_op")
+
+    def test_legacy_wiring_attenuation_alone_is_rejected(self):
+        self.anal_config.Readout_data.ac_Stark["q1"]["Smooth_Square"] = {
+            "kc": 1.43e6,
+            "ki": 0.074e6,
+            "X_eff": 1.3709e6,
+            "f_eff_bare": 5.99625e9,
+            "f01_bare": 5.0e9,
+            "wiring_att": 60.0,
+        }
+
+        with self.assertRaisesRegex(KeyError, "legacy wiring_att alone"):
+            self._run_filter()
 
 
 class TestAcStarkPhotonScale(unittest.TestCase):
@@ -496,6 +689,21 @@ class TestAcStarkPhotonScale(unittest.TestCase):
 
 
 class TestReadoutPhotonValidationComposition(unittest.TestCase):
+    def test_step_two_pulse_filter_is_analysis_only_and_uses_stored_calibration(self):
+        source = READOUT_OPTIMIZATION.read_text(encoding="utf-8")
+        step_two_source = source.split("#%% Step 2: Readout pulse filter", 1)[1].split(
+            "#%% Plot data: simulated photon evolution versus pulse-shaping experiment", 1
+        )[0]
+
+        self.assertIn("Readout_pulse_filter_from_ac_stark(", step_two_source)
+        self.assertIn("pulse_filter_R_amp = None", step_two_source)
+        self.assertIn("pulse_filter_calibration_pulse_type = None", step_two_source)
+        self.assertIn("selected_pulse_spec", step_two_source)
+        self.assertIn("selected_pulse_simulation", step_two_source)
+        self.assertNotIn("Readout_pulse_shape_full_optimization(", step_two_source)
+        self.assertNotIn("Readout_pulse_shaping(", step_two_source)
+        self.assertNotIn(".Run(", step_two_source)
+
     def test_validation_cell_uses_visualize_workflow_without_extra_guard(self):
         source = READOUT_OPTIMIZATION.read_text(encoding="utf-8")
         validation_source = source.split(

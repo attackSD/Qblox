@@ -593,6 +593,153 @@ def Readout_pulse_shape_photon_pre_screen(
     }
 
 
+def Readout_pulse_filter_from_ac_stark(
+    *,
+    q: str,
+    T_op: float,
+    R_amp: float | None,
+    pulse_type: str,
+    pulse_shape_info: dict[str, Any] | None,
+    n_max: float,
+    n_th: float,
+    time_step: float,
+    duration_step: float,
+    exper_config,
+    anal_config,
+    calibration_pulse_type: str | None = None,
+) -> dict[str, Any]:
+    """Propose one analysis-only readout pulse from stored AC-Stark calibration.
+
+    The function performs no schedule construction or hardware action.  A
+    calibration waveform source may be selected independently from the
+    user-selected candidate pulse shape; when omitted, the configured readout
+    pulse type is used deterministically.
+    """
+    T_op = _require_positive("T_op", T_op)
+    readout_data = exper_config.Readout_data
+    if R_amp is None:
+        try:
+            selected_R_amp = float(readout_data.R_amp[q])
+        except KeyError as error:
+            raise KeyError(
+                f"Missing configured readout amplitude for qubit {q!r} in "
+                "Exper_config.Readout_data.R_amp."
+            ) from error
+        R_amp_source = "Exper_config"
+    else:
+        selected_R_amp = float(R_amp)
+        R_amp_source = "explicit"
+    if not np.isfinite(selected_R_amp):
+        raise ValueError(f"R_amp must be finite; got {selected_R_amp!r}.")
+
+    try:
+        configured_pulse_type = readout_data.pulse_type[q]
+        readout_frequency = float(readout_data.R_F[q])
+    except KeyError as error:
+        raise KeyError(
+            f"Missing configured readout metadata for qubit {q!r}: "
+            "pulse_type and R_F are required."
+        ) from error
+    calibration_pulse_type = (
+        configured_pulse_type if calibration_pulse_type is None else calibration_pulse_type
+    )
+    ac_stark_by_qubit = getattr(anal_config.Readout_data, "ac_Stark", {})
+    if q not in ac_stark_by_qubit or calibration_pulse_type not in ac_stark_by_qubit[q]:
+        available = sorted(ac_stark_by_qubit.get(q, {}))
+        raise KeyError(
+            f"Missing AC-Stark calibration for qubit {q!r}, requested calibration pulse "
+            f"type {calibration_pulse_type!r}. Run and store the matching new AC-Stark "
+            f"calibration first. Available pulse types: {available}."
+        )
+    ac_info = ac_stark_by_qubit[q][calibration_pulse_type]
+    unambiguous_calibration_keys = (
+        "photon_number_per_R_amp2",
+        "sample_power_per_R_amp2",
+        "drive_scale",
+        "total_attenuation_dB",
+    )
+    if not any(key in ac_info for key in unambiguous_calibration_keys):
+        raise KeyError(
+            f"AC-Stark calibration for qubit {q!r}, calibration pulse type "
+            f"{calibration_pulse_type!r} has no unambiguous photon-drive calibration. "
+            "Run and store the new AC-Stark calibration first; legacy wiring_att alone "
+            "is not accepted for the pulse filter."
+        )
+
+    photon_parameters = Readout_photon_parameters_from_ac_stark(
+        ac_info, R_F=readout_frequency
+    )
+    photon_simulation_args = {
+        "kappa": photon_parameters["kappa"],
+        "delta_ge": photon_parameters["delta_ge"],
+        "drive_scale": photon_parameters["drive_scale"],
+        "n_max": float(n_max),
+        "n_th": float(n_th),
+        "T0": T_op,
+        "time_step": _require_positive("time_step", time_step),
+        "duration_step": _require_positive("duration_step", duration_step),
+        "pulse_type": pulse_type,
+        "pulse_shape_info": {} if pulse_shape_info is None else pulse_shape_info,
+        "frequency_unit": photon_parameters["frequency_unit"],
+        "store_trajectory": False,
+    }
+    pre_screen_result = Readout_pulse_shape_photon_pre_screen(
+        [selected_R_amp], [T_op], photon_simulation_args
+    )
+    candidate_table = pre_screen_result.get("candidate_table", [])
+    if len(candidate_table) != 1:
+        raise RuntimeError(
+            "The single-R_amp/single-T_op pulse filter expected exactly one candidate; "
+            f"received {len(candidate_table)}."
+        )
+    candidate = candidate_table[0]
+    result = {
+        "pre_screen_result": pre_screen_result,
+        "candidate": candidate,
+        "selected_pulse_spec": None,
+        "selected_pulse_simulation": None,
+    }
+    if not candidate.get("can_use", False):
+        return result
+
+    final_simulation_args = dict(photon_simulation_args, store_trajectory=True)
+    final_simulation = Readout_pulse_shape_photon_filter(
+        selected_R_amp, candidate["R_pulse_time"], final_simulation_args
+    )
+    if not final_simulation.get("can_use", False):
+        result["candidate"] = final_simulation
+        result["selected_pulse_simulation"] = final_simulation
+        return result
+
+    n_g_T0 = float(final_simulation["n_g_T0"])
+    n_e_T0 = float(final_simulation["n_e_T0"])
+    selected_pulse_spec = {
+        "q": q,
+        "R_amp": selected_R_amp,
+        "R_amp_source": R_amp_source,
+        "T_op": T_op,
+        "R_pulse_time": float(candidate["R_pulse_time"]),
+        "ringdown": float(candidate["ringdown"]),
+        "pulse_type": pulse_type,
+        "pulse_shape_info": photon_simulation_args["pulse_shape_info"],
+        "n_peak": float(final_simulation["n_peak"]),
+        "n_g_T0": n_g_T0,
+        "n_e_T0": n_e_T0,
+        "n_residual": max(n_g_T0, n_e_T0),
+        "n_max": photon_simulation_args["n_max"],
+        "n_th": photon_simulation_args["n_th"],
+        "status": final_simulation["status"],
+        "can_use": final_simulation["can_use"],
+        "reason": final_simulation["reason"],
+        "calibration_source": photon_parameters["calibration_source"],
+        "calibration_pulse_type": calibration_pulse_type,
+        "calibration_readout_frequency": readout_frequency,
+    }
+    result["selected_pulse_spec"] = selected_pulse_spec
+    result["selected_pulse_simulation"] = final_simulation
+    return result
+
+
 def Readout_photon_parameters_from_ac_stark(
     Ac_info: dict[str, Any],
     R_F: float,
