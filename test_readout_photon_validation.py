@@ -607,10 +607,10 @@ class TestSelectedPulseStepThreeIntegration(unittest.TestCase):
             source,
         )
 
-    def test_step_three_notebook_cell_uses_the_selected_spec_adapter(self):
+    def test_readout_pulse_shaping_cell_uses_the_selected_spec_adapter(self):
         source = READOUT_OPTIMIZATION.read_text(encoding="utf-8")
-        cell_start = source.index("#%% Step 3: Readout pulse shaping using selected pulse")
-        cell_end = source.index("#%% Plot data: simulated photon evolution", cell_start)
+        cell_start = source.index("#%% Readout_pulse_shaping")
+        cell_end = source.index("#%% Plot data: Readout_pulse_shaping", cell_start)
         cell_source = source[cell_start:cell_end]
 
         self.assertIn("pulse_shaping_run = True", cell_source)
@@ -622,9 +622,10 @@ class TestSelectedPulseStepThreeIntegration(unittest.TestCase):
             "Readout_pulse_shaping_from_selected_pulse_spec(\n    selected_pulse_spec,",
             cell_source,
         )
-        self.assertNotIn("Stark_amp=", cell_source)
-        self.assertNotIn("Stark_Du=", cell_source)
-        self.assertNotIn("ring_down=", cell_source)
+        execution_source = cell_source[cell_source.index("pulse_shaping_run = True"):]
+        self.assertNotIn("Stark_amp=", execution_source)
+        self.assertNotIn("Stark_Du=", execution_source)
+        self.assertNotIn("ring_down=", execution_source)
         for summary_field in (
             "R_pulse_time [ns]",
             "ringdown [ns]",
@@ -634,6 +635,26 @@ class TestSelectedPulseStepThreeIntegration(unittest.TestCase):
             "Active_reset",
         ):
             self.assertIn(summary_field, cell_source)
+
+    def test_readout_pulse_workflow_cells_are_contiguous_and_ordered(self):
+        source = READOUT_OPTIMIZATION.read_text(encoding="utf-8")
+        step_two = source.index("#%% Step 2: Readout pulse filter")
+        measurement = source.index("#%% Readout_pulse_shaping")
+        plot = source.index("#%% Plot data: Readout_pulse_shaping")
+        self.assertIn("#%% Step 4: Readout photon validation", source)
+        step_four = source.index("#%% Step 4: Readout photon validation")
+
+        self.assertLess(step_two, measurement)
+        self.assertLess(measurement, plot)
+        self.assertLess(plot, step_four)
+        measurement_cell = source[measurement:plot]
+        self.assertIn("def Readout_pulse_shaping_from_selected_pulse_spec(", measurement_cell)
+        self.assertIn("def Readout_pulse_shaping(", measurement_cell)
+        self.assertIn(
+            "Raw_data_rpsh, Process_data_rpsh, id_rpsh = Readout_pulse_shaping_from_selected_pulse_spec(",
+            measurement_cell,
+        )
+        self.assertNotIn("#%% RILB", source[step_two:step_four])
 
     def test_valid_spec_maps_exactly_to_existing_readout_pulse_shaping_api(self):
         calls = []
@@ -690,6 +711,14 @@ class TestSelectedPulseStepThreeIntegration(unittest.TestCase):
         self.assertEqual(calls, [])
 
     def test_run_false_previews_without_setting_lo_or_executing_measurement(self):
+        readout_pulse_shaping_source = ast.get_source_segment(
+            READOUT_OPTIMIZATION.read_text(encoding="utf-8"),
+            _find_function(_source_tree(READOUT_OPTIMIZATION), "Readout_pulse_shaping"),
+        )
+        self.assertNotIn(
+            "f01_samples[:n_s]",
+            readout_pulse_shaping_source,
+        )
         lo_calls = []
         preview_calls = []
         exper_config = SimpleNamespace(
@@ -702,7 +731,6 @@ class TestSelectedPulseStepThreeIntegration(unittest.TestCase):
                 "Exper_config": exper_config,
                 "Readout_pulse_shaping_sche": object(),
                 "ManualParameter": lambda name: name,
-                "n_s": 2,
                 "set_LO_frequency": lambda *args, **kwargs: lo_calls.append((args, kwargs)),
                 "pulse_preview": lambda *args: preview_calls.append(args),
             }
@@ -1011,7 +1039,7 @@ class TestReadoutPhotonValidationComposition(unittest.TestCase):
     def test_step_two_pulse_filter_is_analysis_only_and_uses_stored_calibration(self):
         source = READOUT_OPTIMIZATION.read_text(encoding="utf-8")
         step_two_source = source.split("#%% Step 2: Readout pulse filter", 1)[1].split(
-            "#%% Plot data: simulated photon evolution versus pulse-shaping experiment", 1
+            "#%% Readout_pulse_shaping", 1
         )[0]
 
         self.assertIn("Readout_pulse_filter_from_ac_stark(", step_two_source)
@@ -1026,7 +1054,7 @@ class TestReadoutPhotonValidationComposition(unittest.TestCase):
     def test_validation_cell_uses_visualize_workflow_without_extra_guard(self):
         source = READOUT_OPTIMIZATION.read_text(encoding="utf-8")
         validation_source = source.split(
-            "#%% Plot data: simulated photon evolution versus pulse-shaping experiment", 1
+            "#%% Step 4: Readout photon validation", 1
         )[1].split("#%% QND_fidelity", 1)[0]
 
         self.assertIn("resolve_readout_pulse_shaping_photon_calibration", validation_source)
