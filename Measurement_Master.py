@@ -702,7 +702,10 @@ def Readout_pulse_filter_from_ac_stark(
     if not candidate.get("can_use", False):
         return result
 
+    # ``duration_step`` belongs to the pre-screen duration search only.  Keep
+    # it out of the one-pulse simulator's keyword arguments.
     final_simulation_args = dict(photon_simulation_args, store_trajectory=True)
+    final_simulation_args.pop("duration_step", None)
     final_simulation = Readout_pulse_shape_photon_filter(
         selected_R_amp, candidate["R_pulse_time"], final_simulation_args
     )

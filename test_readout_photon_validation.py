@@ -187,6 +187,30 @@ def _load_pulse_filter_from_ac_stark(converter, pre_screen, pulse_filter):
     return namespace["Readout_pulse_filter_from_ac_stark"]
 
 
+def _load_real_pulse_filter_from_ac_stark():
+    """Load the complete analysis-only filter path without lab imports."""
+    tree = _source_tree(MEASUREMENT_MASTER)
+    function_names = (
+        "_require_positive",
+        "_to_angular_rate",
+        "_smooth_square_envelope",
+        "readout_drive_envelope",
+        "simulate_readout_photon_dynamics",
+        "_prepare_photon_simulation_args",
+        "Readout_pulse_shape_photon_filter",
+        "Readout_pulse_shape_photon_pre_screen",
+        "Readout_photon_parameters_from_ac_stark",
+        "Readout_pulse_filter_from_ac_stark",
+    )
+    functions = [_find_function(tree, name) for name in function_names]
+    namespace = {"np": np, "Any": object}
+    exec(
+        compile(ast.Module(body=functions, type_ignores=[]), str(MEASUREMENT_MASTER), "exec"),
+        namespace,
+    )
+    return namespace["Readout_pulse_filter_from_ac_stark"]
+
+
 def _configs():
     configured_calibration = {
         "kc": 3.0e6,
@@ -486,6 +510,55 @@ class TestReadoutPulseFilterFromAcStark(unittest.TestCase):
 
         with self.assertRaisesRegex(KeyError, "legacy wiring_att alone"):
             self._run_filter()
+
+
+class TestReadoutPulseFilterRealSimulationPath(unittest.TestCase):
+    def test_valid_candidate_runs_final_simulation_without_search_only_duration_step(self):
+        filter_from_ac_stark = _load_real_pulse_filter_from_ac_stark()
+        readout_frequency = 5.99625e9
+        exper_config = SimpleNamespace(
+            Readout_data=SimpleNamespace(
+                R_amp={"q1": 0.01},
+                R_F={"q1": readout_frequency},
+                pulse_type={"q1": "Square"},
+            )
+        )
+        anal_config = SimpleNamespace(
+            Readout_data=SimpleNamespace(
+                ac_Stark={
+                    "q1": {
+                        "Square": {
+                            "kc": 1.43e6,
+                            "ki": 0.074e6,
+                            "X_eff": 1.3709e6,
+                            "f_eff_bare": readout_frequency,
+                            "photon_number_per_R_amp2": 1.0,
+                        }
+                    }
+                }
+            )
+        )
+
+        result = filter_from_ac_stark(
+            q="q1",
+            T_op=50e-9,
+            R_amp=0.01,
+            pulse_type="Square",
+            pulse_shape_info={},
+            n_max=40,
+            n_th=1,
+            time_step=1e-9,
+            duration_step=1e-9,
+            exper_config=exper_config,
+            anal_config=anal_config,
+        )
+
+        self.assertIsNotNone(result["selected_pulse_spec"])
+        self.assertIsNotNone(result["selected_pulse_simulation"])
+        self.assertEqual(
+            set(result["selected_pulse_simulation"]["trajectory"]),
+            {"time", "envelope", "n_g", "n_e"},
+        )
 
 
 class TestAcStarkPhotonScale(unittest.TestCase):
