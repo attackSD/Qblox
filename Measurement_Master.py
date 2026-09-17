@@ -505,15 +505,16 @@ def Readout_photon_parameters_from_ac_stark(
 ) -> dict[str, float | str]:
     """Convert a single-resonator Notch-type AC-Stark calibration into model parameters.
 
-    ``R_amp`` and the AC-Stark ``Stark_amp`` must have the same Qblox waveform
-    amplitude convention.  The conversion follows the existing AC-Stark
-    ``n_predict`` equation and does not contact hardware.
+    ``R_amp`` and the AC-Stark ``Stark_amp`` must have the same dimensionless
+    Qblox waveform-amplitude convention.  New calibrations provide a direct
+    fit-derived drive scale; older calibrations retain the historical total-
+    attenuation conversion.  This function does not contact hardware.
     """
     if circuit_scheme != "Notch_type":
         raise NotImplementedError(
             "Only the current device's single-resonator Notch_type photon model is supported."
         )
-    required_keys = ("kc", "ki", "X_eff", "wiring_att")
+    required_keys = ("kc", "ki", "X_eff")
     missing_keys = [key for key in required_keys if key not in Ac_info]
     if missing_keys:
         raise KeyError("Ac_info is missing: " + ", ".join(missing_keys))
@@ -523,12 +524,46 @@ def Readout_photon_parameters_from_ac_stark(
     kc = 2 * np.pi * float(Ac_info["kc"])
     ki = 2 * np.pi * float(Ac_info["ki"])
     omega_ro = 2 * np.pi * R_F
-    sample_power_per_R_amp2 = 10 ** (-float(Ac_info["wiring_att"]) / 10) / 50
-    drive_scale = np.sqrt(kc / 2 * sample_power_per_R_amp2 / (hbar * omega_ro))
+    if "sample_power_per_R_amp2" in Ac_info:
+        sample_power_per_R_amp2 = _require_positive(
+            "Ac_info[sample_power_per_R_amp2]", Ac_info["sample_power_per_R_amp2"]
+        )
+        drive_scale = np.sqrt(kc / 2 * sample_power_per_R_amp2 / (hbar * omega_ro))
+        calibration_source = "sample_power_per_R_amp2"
+    elif "drive_scale" in Ac_info:
+        drive_scale = _require_positive("Ac_info[drive_scale]", Ac_info["drive_scale"])
+        sample_power_per_R_amp2 = drive_scale**2 * hbar * omega_ro / (kc / 2)
+        calibration_source = "drive_scale"
+    elif "photon_number_per_R_amp2" in Ac_info:
+        photon_number_per_R_amp2 = _require_positive(
+            "Ac_info[photon_number_per_R_amp2]", Ac_info["photon_number_per_R_amp2"]
+        )
+        response_denominator = ((kc + ki) / 2) ** 2 + (2 * np.pi * float(Ac_info["X_eff"])) ** 2
+        drive_scale = np.sqrt(photon_number_per_R_amp2 * response_denominator)
+        sample_power_per_R_amp2 = drive_scale**2 * hbar * omega_ro / (kc / 2)
+        calibration_source = "photon_number_per_R_amp2"
+    elif "total_attenuation_dB" in Ac_info:
+        sample_power_per_R_amp2 = 10 ** (-float(Ac_info["total_attenuation_dB"]) / 10) / 50
+        drive_scale = np.sqrt(kc / 2 * sample_power_per_R_amp2 / (hbar * omega_ro))
+        calibration_source = "total_attenuation_dB"
+    elif "wiring_att" in Ac_info:
+        # Legacy Ac_info used this misleading name for total effective
+        # attenuation from the R_amp-as-voltage reference to the sample.
+        sample_power_per_R_amp2 = 10 ** (-float(Ac_info["wiring_att"]) / 10) / 50
+        drive_scale = np.sqrt(kc / 2 * sample_power_per_R_amp2 / (hbar * omega_ro))
+        calibration_source = "legacy_wiring_att_total"
+    else:
+        raise KeyError(
+            "Ac_info is missing a photon-drive calibration: drive_scale, "
+            "photon_number_per_R_amp2, sample_power_per_R_amp2, "
+            "total_attenuation_dB, or legacy wiring_att"
+        )
     return {
         "kappa": kc + ki,
         "delta_ge": 2 * np.pi * float(Ac_info["X_eff"]),
         "drive_scale": drive_scale,
+        "sample_power_per_R_amp2": sample_power_per_R_amp2,
+        "calibration_source": calibration_source,
         "frequency_unit": "rad/s",
     }
 
@@ -578,8 +613,19 @@ def resolve_readout_pulse_shaping_photon_calibration(
         )
 
     ac_info = ac_stark_by_pulse_type[calibration_pulse_type]
-    required_keys = ("kc", "ki", "X_eff", "wiring_att", "f_eff_bare", "f01_bare")
+    required_keys = ("kc", "ki", "X_eff", "f_eff_bare", "f01_bare")
     missing_keys = [key for key in required_keys if key not in ac_info]
+    photon_calibration_keys = (
+        "drive_scale",
+        "photon_number_per_R_amp2",
+        "sample_power_per_R_amp2",
+        "total_attenuation_dB",
+    )
+    if not any(key in ac_info for key in photon_calibration_keys):
+        missing_keys.append(
+            "unambiguous photon-drive calibration (rerun and store the AC-Stark analysis; "
+            "the legacy wiring_att field alone cannot distinguish wiring from total attenuation)"
+        )
     if missing_keys:
         raise KeyError(
             f"AC-Stark calibration for qubit {q!r}, calibration pulse type {calibration_pulse_type!r} "

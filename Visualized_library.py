@@ -3479,8 +3479,8 @@ def Avoid_crossing_fit_plot(Z_array,results,xlabel,Upper_branch_window_index,Low
     return fig
     
 def Ac_Stark_shift_fit_plot(results:dict,given_factors:dict,target_average_photon_number:float,ro_output_att:float): 
+    hbar = 1.054571800*1e-34
     def n_predict(para,P_in): # input power for an unit [dBm]
-        hbar = 1.054571800*1e-34 
         i=complex(0,1)
         circuit_scheme= para['circuit_scheme']
         if circuit_scheme== "Notch_type":
@@ -3539,15 +3539,47 @@ def Ac_Stark_shift_fit_plot(results:dict,given_factors:dict,target_average_photo
         test_nbar_list.append((ng+ne)/2)
     idx= np.abs(np.array(test_nbar_list) - target_average_photon_number).argmin()
     predict_att= 10*np.log10(1000*test_nbar_list[idx]/coeff)-test_range[idx]
+    photon_calibration_info = {}
+    if given_factors['circuit_scheme']=="Notch_type":
+        # The fit coefficient directly measures photons per squared,
+        # dimensionless Quantify/Qblox waveform amplitude.  Store that physical
+        # mapping so later code does not reinterpret the historical voltage label.
+        photon_number_per_R_amp2 = coeff/50
+        kc_rad = 2*np.pi*given_factors['kc']
+        ki_rad = 2*np.pi*given_factors['ki']
+        dispersive_shift_rad = 2*np.pi*given_factors['X_eff']
+        readout_detuning_rad = 2*np.pi*(given_factors['f_eff_bare']-given_factors['R_F'])
+        omega_ro = 2*np.pi*given_factors['R_F']
+        half_kappa = (kc_rad+ki_rad)/2
+        response_per_drive2 = 0.5*(
+            1/(half_kappa**2+(readout_detuning_rad-dispersive_shift_rad)**2)
+            +1/(half_kappa**2+(readout_detuning_rad+dispersive_shift_rad)**2)
+        )
+        drive_scale = np.sqrt(photon_number_per_R_amp2/response_per_drive2)
+        photon_flux_per_R_amp2 = drive_scale**2/(kc_rad/2)
+        sample_power_per_R_amp2 = photon_flux_per_R_amp2*hbar*omega_ro
+        total_attenuation_dB = -10*np.log10(50*sample_power_per_R_amp2)
+        fixed_path_attenuation_dB = total_attenuation_dB-ro_output_att
+        predict_att = total_attenuation_dB
+        photon_calibration_info = dict(
+            total_attenuation_dB=total_attenuation_dB,
+            fixed_path_attenuation_dB=fixed_path_attenuation_dB,
+            output_attenuation_dB=ro_output_att,
+            calibration_readout_frequency=given_factors['R_F'],
+            photon_number_per_R_amp2=photon_number_per_R_amp2,
+            photon_flux_per_R_amp2=photon_flux_per_R_amp2,
+            sample_power_per_R_amp2=sample_power_per_R_amp2,
+            drive_scale=drive_scale,
+        )
     print('n_bar=',np.around(test_nbar_list[idx],2))
     print('P_in=',np.around(test_range[idx],2),'dBm')
     print('n_g=',np.around(test_n_list[idx][0],2))
     print('n_e=',np.around(test_n_list[idx][1],2))
-    print('predict_wiring_att(from DAC to the sample)=',np.around(predict_att-ro_output_att,2),'dB')
+    print('predict_fixed_path_att(excluding configured output_att)=',np.around(predict_att-ro_output_att,2),'dB')
 
 
     fig, ax = plt.subplots(nrows =1,figsize =(6,4),dpi =200)
-    x_label= "Readout output voltage"+" [V]"
+    x_label= "Readout waveform amplitude"+" [dimensionless]"
     y_label= r"$f_{01}$"+' [GHz]'
 
     text_msg = "Fit results\n"
@@ -3567,7 +3599,7 @@ def Ac_Stark_shift_fit_plot(results:dict,given_factors:dict,target_average_photo
 
     
     fig1, ax = plt.subplots(nrows =1,figsize =(8,4),dpi =200)
-    x_label_1="Readout output voltage"+" [V]"
+    x_label_1="Readout waveform amplitude"+" [dimensionless]"
     x_label_2= "Readout power reaching the sample"+" [dBm]"
     y_label= r"$\bar n $"
     y_fit= results.coords['para_fit']*coeff
@@ -3591,12 +3623,21 @@ def Ac_Stark_shift_fit_plot(results:dict,given_factors:dict,target_average_photo
     text_msg += r"$n_{g}= %.2f $"%(test_n_list[idx][0]) +' \n'
     text_msg += r"$n_{e}= %.2f $"%(test_n_list[idx][1]) +' \n'
     text_msg += r"$P_{in}= %.2f $"%(test_range[idx]) +' dBm\n'
-    text_msg += r"$\rm{wiring\ att}= %.2f $"%(predict_att-ro_output_att) +' dB\n'
+    text_msg += r"$\rm{fixed\ path\ eff.\ att}= %.2f $"%(predict_att-ro_output_att) +' dB\n'
     text_msg += r"$\rm{DAC\ output\ att}= %.2f $"%(ro_output_att) +' dB'
     plot_textbox(ax,text_msg,fontsize=12)
     fig1.tight_layout()
     
-    return fig,fig1, dict(kc=given_factors['kc'],ki=given_factors['ki'],X_eff=given_factors['X_eff'],f_eff_bare=given_factors['f_eff_bare'],wiring_att=predict_att,f01_bare=results.attrs['fa_0'])
+    Ac_info = dict(kc=given_factors['kc'],
+                   ki=given_factors['ki'],
+                   X_eff=given_factors['X_eff'],
+                   f_eff_bare=given_factors['f_eff_bare'],
+                   f01_bare=results.attrs['fa_0'],
+                   # Compatibility alias: this historically stored total
+                   # effective attenuation, despite its misleading name.
+                   wiring_att=predict_att)
+    Ac_info.update(photon_calibration_info)
+    return fig,fig1,Ac_info
         
         
 def ADC_saturation_plot(q:str,data_bank:list,ro_output_att:float,fit_window_data_index:list):

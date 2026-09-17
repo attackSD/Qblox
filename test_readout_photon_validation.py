@@ -6,6 +6,8 @@ objects, so they cannot connect to Qblox hardware.
 """
 
 import ast
+import contextlib
+import io
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -66,6 +68,17 @@ def _load_photon_evolution_plot():
     return namespace["Readout_photon_evolution_plot"]
 
 
+def _load_ac_stark_fit_plot():
+    tree = _source_tree(VISUALIZED_LIBRARY)
+    fit_plot = _find_function(tree, "Ac_Stark_shift_fit_plot")
+    namespace = {"np": np, "plt": plt, "plot_textbox": lambda *args, **kwargs: None}
+    exec(
+        compile(ast.Module(body=[fit_plot], type_ignores=[]), str(VISUALIZED_LIBRARY), "exec"),
+        namespace,
+    )
+    return namespace["Ac_Stark_shift_fit_plot"]
+
+
 def _load_photon_validation_visualizer(plot_calls):
     tree = _source_tree(MEASUREMENT_MASTER)
     method = _find_method(tree, "Visualize", "Readout_photon_validation")
@@ -109,12 +122,27 @@ def _load_single_resonator_simulator():
     return namespace["simulate_readout_photon_dynamics"]
 
 
+def _load_ac_stark_photon_converter():
+    tree = _source_tree(MEASUREMENT_MASTER)
+    functions = [
+        _find_function(tree, "_require_positive"),
+        _find_function(tree, "Readout_photon_parameters_from_ac_stark"),
+    ]
+    namespace = {"np": np, "Any": object}
+    exec(
+        compile(ast.Module(body=functions, type_ignores=[]), str(MEASUREMENT_MASTER), "exec"),
+        namespace,
+    )
+    return namespace["Readout_photon_parameters_from_ac_stark"]
+
+
 def _configs():
     configured_calibration = {
         "kc": 3.0e6,
         "ki": 1.0e6,
         "X_eff": 2.5e6,
         "wiring_att": 60.0,
+        "sample_power_per_R_amp2": 2.0e-12,
         "f_eff_bare": 6.0e9,
         "f01_bare": 5.0e9,
     }
@@ -123,6 +151,7 @@ def _configs():
         "ki": 1.5e6,
         "X_eff": 3.0e6,
         "wiring_att": 61.0,
+        "sample_power_per_R_amp2": 1.5e-12,
         "f_eff_bare": 6.1e9,
         "f01_bare": 5.1e9,
     }
@@ -218,15 +247,130 @@ class TestReadoutPhotonValidationResolver(unittest.TestCase):
             meas_q="q1",
             add_kwargs={"Stark_pulse_type": "Gaussian", "Stark_pulse_shape_info": {}},
         )
-        del self.anal_config.Readout_data.ac_Stark["q1"]["Gaussian"]["wiring_att"]
+        del self.anal_config.Readout_data.ac_Stark["q1"]["Gaussian"][
+            "sample_power_per_R_amp2"
+        ]
 
-        with self.assertRaisesRegex(KeyError, "q1.*Gaussian.*wiring_att.*matching AC-Stark calibration"):
+        with self.assertRaisesRegex(
+            KeyError, "q1.*Gaussian.*unambiguous photon-drive calibration.*matching AC-Stark calibration"
+        ):
             self.resolve_calibration(
                 raw_data,
                 self.exper_config,
                 self.anal_config,
                 calibration_pulse_type="Gaussian",
             )
+
+
+class TestAcStarkPhotonScale(unittest.TestCase):
+    def setUp(self):
+        self.convert = _load_ac_stark_photon_converter()
+
+    def test_legacy_total_attenuation_matches_sample_plane_power_model(self):
+        hbar = 1.054571800e-34
+        readout_frequency = 5.99625e9
+        total_attenuation_dB = 103.2
+        calibration = {
+            "kc": 1.43e6,
+            "ki": 0.074e6,
+            "X_eff": 1.3709e6,
+            "wiring_att": total_attenuation_dB,
+        }
+
+        converted = self.convert(calibration, R_F=readout_frequency)
+
+        sample_power_per_R_amp2 = 10 ** (-total_attenuation_dB / 10) / 50
+        kc_rad = 2 * np.pi * calibration["kc"]
+        legacy_drive_scale = np.sqrt(
+            kc_rad
+            / 2
+            * sample_power_per_R_amp2
+            / (hbar * 2 * np.pi * readout_frequency)
+        )
+        self.assertAlmostEqual(converted["sample_power_per_R_amp2"], sample_power_per_R_amp2)
+        self.assertAlmostEqual(converted["drive_scale"], legacy_drive_scale)
+        self.assertEqual(converted["calibration_source"], "legacy_wiring_att_total")
+
+    def test_direct_sample_power_wins_over_ambiguous_legacy_attenuation(self):
+        sample_power_per_R_amp2 = 8.0e-13
+        calibration = {
+            "kc": 1.43e6,
+            "ki": 0.074e6,
+            "X_eff": 1.3709e6,
+            "wiring_att": 59.2,
+            "sample_power_per_R_amp2": sample_power_per_R_amp2,
+        }
+
+        converted = self.convert(calibration, R_F=5.99625e9)
+
+        self.assertEqual(converted["sample_power_per_R_amp2"], sample_power_per_R_amp2)
+        self.assertEqual(converted["calibration_source"], "sample_power_per_R_amp2")
+
+    def test_ac_stark_fit_exports_unambiguous_scale_metadata(self):
+        source = VISUALIZED_LIBRARY.read_text(encoding="utf-8")
+        fit_plot = _find_function(_source_tree(VISUALIZED_LIBRARY), "Ac_Stark_shift_fit_plot")
+        fit_source = ast.get_source_segment(source, fit_plot)
+
+        for field in (
+            "total_attenuation_dB",
+            "fixed_path_attenuation_dB",
+            "output_attenuation_dB",
+            "calibration_readout_frequency",
+            "photon_number_per_R_amp2",
+            "photon_flux_per_R_amp2",
+            "sample_power_per_R_amp2",
+            "drive_scale",
+        ):
+            self.assertIn(field, fit_source)
+
+    def test_fit_derived_scale_matches_known_sample_plane_power(self):
+        hbar = 1.054571800e-34
+        readout_frequency = 5.99625e9
+        kc_hz = 1.43e6
+        ki_hz = 0.074e6
+        dispersive_shift_hz = 1.3709e6
+        sample_power_per_R_amp2 = 8.0e-13
+        kc_rad = 2 * np.pi * kc_hz
+        kappa_rad = 2 * np.pi * (kc_hz + ki_hz)
+        shift_rad = 2 * np.pi * dispersive_shift_hz
+        expected_drive_scale = np.sqrt(
+            kc_rad
+            / 2
+            * sample_power_per_R_amp2
+            / (hbar * 2 * np.pi * readout_frequency)
+        )
+        photon_number_per_R_amp2 = expected_drive_scale**2 / (
+            (kappa_rad / 2) ** 2 + shift_rad**2
+        )
+        coefficient = 50 * photon_number_per_R_amp2
+        results = SimpleNamespace(
+            data_vars={"fitting": np.asarray([3.0e9, 2.99e9]), "data": np.asarray([3.0e9, 2.99e9])},
+            coords={"P": np.asarray([1e-8, 2e-8]), "para_fit": np.asarray([1e-8, 2e-8])},
+            attrs={"fa_0": 3.01e9, "coeff": coefficient},
+        )
+        factors = {
+            "circuit_scheme": "Notch_type",
+            "kc": kc_hz,
+            "ki": ki_hz,
+            "X_eff": dispersive_shift_hz,
+            "f_eff_bare": readout_frequency,
+            "R_F": readout_frequency,
+        }
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            figures = _load_ac_stark_fit_plot()(results, factors, 9, 44)
+        ac_info = figures[2]
+
+        np.testing.assert_allclose(
+            ac_info["sample_power_per_R_amp2"], sample_power_per_R_amp2, rtol=1e-12
+        )
+        np.testing.assert_allclose(ac_info["drive_scale"], expected_drive_scale, rtol=1e-12)
+        self.assertAlmostEqual(
+            ac_info["total_attenuation_dB"],
+            -10 * np.log10(50 * sample_power_per_R_amp2),
+        )
+        plt.close(figures[0])
+        plt.close(figures[1])
 
 
 class TestReadoutPhotonValidationComposition(unittest.TestCase):
