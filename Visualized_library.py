@@ -3544,17 +3544,22 @@ def Ac_Stark_shift_fit_plot(results:dict,given_factors:dict,target_average_photo
         # The fit coefficient directly measures photons per squared,
         # dimensionless Quantify/Qblox waveform amplitude.  Store that physical
         # mapping so later code does not reinterpret the historical voltage label.
+        if not np.isclose(
+            given_factors['f_eff_bare'], given_factors['R_F'], rtol=0, atol=1
+        ):
+            raise ValueError(
+                "Notch_type AC-Stark photon calibration requires f_eff_bare and R_F "
+                "to describe the same readout midpoint (within 1 Hz); got "
+                f"f_eff_bare={given_factors['f_eff_bare']!r} Hz and "
+                f"R_F={given_factors['R_F']!r} Hz."
+            )
         photon_number_per_R_amp2 = coeff/50
         kc_rad = 2*np.pi*given_factors['kc']
         ki_rad = 2*np.pi*given_factors['ki']
         dispersive_shift_rad = 2*np.pi*given_factors['X_eff']
-        readout_detuning_rad = 2*np.pi*(given_factors['f_eff_bare']-given_factors['R_F'])
         omega_ro = 2*np.pi*given_factors['R_F']
         half_kappa = (kc_rad+ki_rad)/2
-        response_per_drive2 = 0.5*(
-            1/(half_kappa**2+(readout_detuning_rad-dispersive_shift_rad)**2)
-            +1/(half_kappa**2+(readout_detuning_rad+dispersive_shift_rad)**2)
-        )
+        response_per_drive2 = 1/(half_kappa**2+dispersive_shift_rad**2)
         drive_scale = np.sqrt(photon_number_per_R_amp2/response_per_drive2)
         photon_flux_per_R_amp2 = drive_scale**2/(kc_rad/2)
         sample_power_per_R_amp2 = photon_flux_per_R_amp2*hbar*omega_ro
@@ -3566,7 +3571,10 @@ def Ac_Stark_shift_fit_plot(results:dict,given_factors:dict,target_average_photo
             fixed_path_attenuation_dB=fixed_path_attenuation_dB,
             output_attenuation_dB=ro_output_att,
             calibration_readout_frequency=given_factors['R_F'],
+            calibration_resonator_frequency=given_factors['f_eff_bare'],
+            photon_number_definition="effective_Stark_photon_number_at_readout_midpoint",
             photon_number_per_R_amp2=photon_number_per_R_amp2,
+            response_per_drive2=response_per_drive2,
             photon_flux_per_R_amp2=photon_flux_per_R_amp2,
             sample_power_per_R_amp2=sample_power_per_R_amp2,
             drive_scale=drive_scale,

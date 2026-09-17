@@ -1026,7 +1026,10 @@ def SQ_PB_analysis(data:dict,Set:np.ndarray,N:np.ndarray,Dis:float):
 
 def Ac_Stark_shift_analysis(voltage:np.ndarray,Analysis_result:dict,X_eff:float,fit_window_data_index:list):
     f01=[]
-    power_l= voltage**2/50 # unit: W
+    # ``voltage`` is the dimensionless Quantify/Qblox waveform amplitude.
+    # This is a 50-ohm reference coordinate for the fit, not physical watts
+    # at either the DAC output or the sample plane.
+    power_l= voltage**2/50
     
     for i in range(len(voltage)):
         f01.append(Analysis_result['data_fit'][i].attrs['f01_fit']) 

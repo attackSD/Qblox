@@ -506,9 +506,11 @@ def Readout_photon_parameters_from_ac_stark(
     """Convert a single-resonator Notch-type AC-Stark calibration into model parameters.
 
     ``R_amp`` and the AC-Stark ``Stark_amp`` must have the same dimensionless
-    Qblox waveform-amplitude convention.  New calibrations provide a direct
-    fit-derived drive scale; older calibrations retain the historical total-
-    attenuation conversion.  This function does not contact hardware.
+    Qblox waveform-amplitude convention.  The direct AC-Stark fit mapping is
+    authoritative when present; transient drive and sample-power scales are
+    derived from it using the midpoint single-resonator response.  Older
+    calibrations retain the historical conversion paths.  This function does
+    not contact hardware.
     """
     if circuit_scheme != "Notch_type":
         raise NotImplementedError(
@@ -524,7 +526,46 @@ def Readout_photon_parameters_from_ac_stark(
     kc = 2 * np.pi * float(Ac_info["kc"])
     ki = 2 * np.pi * float(Ac_info["ki"])
     omega_ro = 2 * np.pi * R_F
-    if "sample_power_per_R_amp2" in Ac_info:
+    if "photon_number_per_R_amp2" in Ac_info:
+        photon_number_per_R_amp2 = _require_positive(
+            "Ac_info[photon_number_per_R_amp2]", Ac_info["photon_number_per_R_amp2"]
+        )
+        kappa = kc + ki
+        delta_ge = 2 * np.pi * float(Ac_info["X_eff"])
+        response_denominator = (kappa / 2) ** 2 + delta_ge**2
+        drive_scale = np.sqrt(photon_number_per_R_amp2 * response_denominator)
+        photon_flux_per_R_amp2 = drive_scale**2 / (kc / 2)
+        sample_power_per_R_amp2 = photon_flux_per_R_amp2 * hbar * omega_ro
+
+        for frequency_key in ("f_eff_bare", "calibration_readout_frequency"):
+            if frequency_key in Ac_info and not np.isclose(
+                float(Ac_info[frequency_key]), R_F, rtol=0, atol=1
+            ):
+                raise ValueError(
+                    "Ac_info photon_number_per_R_amp2 is a midpoint calibration, but "
+                    f"Ac_info[{frequency_key}]={Ac_info[frequency_key]!r} Hz does not "
+                    f"match R_F={R_F!r} Hz. Rerun and store the AC-Stark calibration "
+                    "with consistent resonator/readout frequency metadata."
+                )
+
+        derived_fields = {
+            "sample_power_per_R_amp2": sample_power_per_R_amp2,
+            "photon_flux_per_R_amp2": photon_flux_per_R_amp2,
+            "drive_scale": drive_scale,
+            "total_attenuation_dB": -10 * np.log10(50 * sample_power_per_R_amp2),
+        }
+        for field, derived_value in derived_fields.items():
+            if field in Ac_info and not np.isclose(
+                float(Ac_info[field]), derived_value, rtol=1e-6, atol=0
+            ):
+                raise ValueError(
+                    "Ac_info photon_number_per_R_amp2 is inconsistent with "
+                    f"Ac_info[{field}]: stored={Ac_info[field]!r}, "
+                    f"derived={derived_value!r}. Rerun and store the AC-Stark "
+                    "calibration before photon validation."
+                )
+        calibration_source = "photon_number_per_R_amp2"
+    elif "sample_power_per_R_amp2" in Ac_info:
         sample_power_per_R_amp2 = _require_positive(
             "Ac_info[sample_power_per_R_amp2]", Ac_info["sample_power_per_R_amp2"]
         )
@@ -534,14 +575,6 @@ def Readout_photon_parameters_from_ac_stark(
         drive_scale = _require_positive("Ac_info[drive_scale]", Ac_info["drive_scale"])
         sample_power_per_R_amp2 = drive_scale**2 * hbar * omega_ro / (kc / 2)
         calibration_source = "drive_scale"
-    elif "photon_number_per_R_amp2" in Ac_info:
-        photon_number_per_R_amp2 = _require_positive(
-            "Ac_info[photon_number_per_R_amp2]", Ac_info["photon_number_per_R_amp2"]
-        )
-        response_denominator = ((kc + ki) / 2) ** 2 + (2 * np.pi * float(Ac_info["X_eff"])) ** 2
-        drive_scale = np.sqrt(photon_number_per_R_amp2 * response_denominator)
-        sample_power_per_R_amp2 = drive_scale**2 * hbar * omega_ro / (kc / 2)
-        calibration_source = "photon_number_per_R_amp2"
     elif "total_attenuation_dB" in Ac_info:
         sample_power_per_R_amp2 = 10 ** (-float(Ac_info["total_attenuation_dB"]) / 10) / 50
         drive_scale = np.sqrt(kc / 2 * sample_power_per_R_amp2 / (hbar * omega_ro))

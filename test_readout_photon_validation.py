@@ -306,6 +306,65 @@ class TestAcStarkPhotonScale(unittest.TestCase):
         self.assertEqual(converted["sample_power_per_R_amp2"], sample_power_per_R_amp2)
         self.assertEqual(converted["calibration_source"], "sample_power_per_R_amp2")
 
+    def test_direct_ac_stark_photon_mapping_round_trips_through_midpoint_response(self):
+        hbar = 1.054571800e-34
+        readout_frequency = 5.99625e9
+        calibration = {
+            "kc": 1.43e6,
+            "ki": 0.074e6,
+            "X_eff": 1.3709e6,
+            "f_eff_bare": readout_frequency,
+            "calibration_readout_frequency": readout_frequency,
+            "photon_number_per_R_amp2": 728.2092610602984,
+        }
+        kc_rad = 2 * np.pi * calibration["kc"]
+        kappa_rad = 2 * np.pi * (calibration["kc"] + calibration["ki"])
+        shift_rad = 2 * np.pi * calibration["X_eff"]
+        response_denominator = (kappa_rad / 2) ** 2 + shift_rad**2
+        expected_drive_scale = np.sqrt(
+            calibration["photon_number_per_R_amp2"] * response_denominator
+        )
+        expected_sample_power = (
+            expected_drive_scale**2
+            * hbar
+            * 2
+            * np.pi
+            * readout_frequency
+            / (kc_rad / 2)
+        )
+        calibration.update(
+            drive_scale=expected_drive_scale,
+            sample_power_per_R_amp2=expected_sample_power,
+        )
+
+        converted = self.convert(calibration, R_F=readout_frequency)
+
+        round_trip_photons = converted["drive_scale"] ** 2 / response_denominator
+        np.testing.assert_allclose(
+            round_trip_photons,
+            calibration["photon_number_per_R_amp2"],
+            rtol=1e-12,
+        )
+        self.assertEqual(converted["calibration_source"], "photon_number_per_R_amp2")
+
+    def test_inconsistent_derived_scale_is_rejected_when_direct_mapping_exists(self):
+        calibration = {
+            "kc": 1.43e6,
+            "ki": 0.074e6,
+            "X_eff": 1.3709e6,
+            "f_eff_bare": 5.99625e9,
+            "calibration_readout_frequency": 5.99625e9,
+            "photon_number_per_R_amp2": 728.2092610602984,
+            "sample_power_per_R_amp2": 2.447506017880117e-08,
+            "drive_scale": 183796244359.88422,
+        }
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "photon_number_per_R_amp2.*inconsistent.*sample_power_per_R_amp2",
+        ):
+            self.convert(calibration, R_F=5.99625e9)
+
     def test_ac_stark_fit_exports_unambiguous_scale_metadata(self):
         source = VISUALIZED_LIBRARY.read_text(encoding="utf-8")
         fit_plot = _find_function(_source_tree(VISUALIZED_LIBRARY), "Ac_Stark_shift_fit_plot")
@@ -316,7 +375,10 @@ class TestAcStarkPhotonScale(unittest.TestCase):
             "fixed_path_attenuation_dB",
             "output_attenuation_dB",
             "calibration_readout_frequency",
+            "calibration_resonator_frequency",
+            "photon_number_definition",
             "photon_number_per_R_amp2",
+            "response_per_drive2",
             "photon_flux_per_R_amp2",
             "sample_power_per_R_amp2",
             "drive_scale",
@@ -371,6 +433,33 @@ class TestAcStarkPhotonScale(unittest.TestCase):
         )
         plt.close(figures[0])
         plt.close(figures[1])
+
+    def test_fit_rejects_mismatched_midpoint_frequency_metadata(self):
+        results = SimpleNamespace(
+            data_vars={"fitting": np.asarray([3.0e9]), "data": np.asarray([3.0e9])},
+            coords={"P": np.asarray([1e-8]), "para_fit": np.asarray([1e-8])},
+            attrs={"fa_0": 3.01e9, "coeff": 50 * 728.0},
+        )
+        factors = {
+            "circuit_scheme": "Notch_type",
+            "kc": 1.43e6,
+            "ki": 0.074e6,
+            "X_eff": 1.3709e6,
+            "f_eff_bare": 5.99625e9,
+            "R_F": 4.91225e9,
+        }
+
+        with self.assertRaisesRegex(ValueError, "f_eff_bare.*R_F.*midpoint"):
+            _load_ac_stark_fit_plot()(results, factors, 9, 36)
+
+    def test_ac_stark_cell_uses_actual_readout_clock_as_midpoint_reference(self):
+        source = READOUT_OPTIMIZATION.read_text(encoding="utf-8")
+        ac_stark_plot_cell = source.split("#%% Plot data: Ac_stark_shift", 1)[1].split(
+            "#%% Update ac-Stark shift function parameters", 1
+        )[0]
+
+        self.assertIn("f_eff_bare=Exper_config.Readout_data.R_F[q]", ac_stark_plot_cell)
+        self.assertNotIn("f_eff_bare=5.99625*1e9", ac_stark_plot_cell)
 
 
 class TestReadoutPhotonValidationComposition(unittest.TestCase):

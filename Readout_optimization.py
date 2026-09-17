@@ -684,7 +684,9 @@ fit_info=dict(fit_window_data_index=[0,21],
                                  kc=1.43*1e6,
                                  ki=0.074*1e6,
                                  X_eff=1.3709*1e6,
-                                 f_eff_bare=5.99625*1e9,
+                                 # Midpoint Notch calibration: use the actual absolute
+                                 # q.ro clock for both resonator and applied-tone references.
+                                 f_eff_bare=Exper_config.Readout_data.R_F[q],
                                  kin= 10*1e6,  #! Only use it in "Purcell_filter"
                                  kout=150*1e6, #! Only use it in "Purcell_filter"
                                  f_f= 6*1e9,   #! Only use it in "Purcell_filter"
