@@ -2729,6 +2729,16 @@ class Visualize():
                     fig3.savefig(Save_graph_path+"Readout_pulse_shaping_3"+'_'+id+'.png', pad_inches=0.1, bbox_inches='tight', format='png',dpi=1000)
 
 
+        def Readout_photon_validation(self,simulation_result,Photon_simulation_args,Experimental_photon_data,Save,Save_graph_path,id):
+            fig,axis= Readout_photon_evolution_plot(simulation_result,Photon_simulation_args,Experimental_photon_data)
+            if Save:
+                if id ==None:
+                    pass
+                else:
+                    fig.savefig(Save_graph_path+"Readout_photon_simulation_validation"+'_'+id+'.png', pad_inches=0.1, bbox_inches='tight', format='png',dpi=1000)
+            return fig,axis
+
+
 
         def Flux_crosstalk_two_tone(self,Raw_data:Measurement_Master,Process_data,Analysis_result,plot_info,Save,Save_graph_path,id):
             linecut=plot_info['linecut'] 

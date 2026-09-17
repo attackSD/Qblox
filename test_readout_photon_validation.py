@@ -34,6 +34,16 @@ def _find_function(tree, name):
     raise AssertionError(f"Function {name!r} was not found.")
 
 
+def _find_method(tree, class_name, method_name):
+    visualizer = next(
+        node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == class_name
+    )
+    for node in visualizer.body:
+        if isinstance(node, ast.FunctionDef) and node.name == method_name:
+            return node
+    raise AssertionError(f"Method {class_name}.{method_name!r} was not found.")
+
+
 def _load_calibration_resolver():
     tree = _source_tree(MEASUREMENT_MASTER)
     resolver = _find_function(tree, "resolve_readout_pulse_shaping_photon_calibration")
@@ -54,6 +64,31 @@ def _load_photon_evolution_plot():
         namespace,
     )
     return namespace["Readout_photon_evolution_plot"]
+
+
+def _load_photon_validation_visualizer(plot_calls):
+    tree = _source_tree(MEASUREMENT_MASTER)
+    method = _find_method(tree, "Visualize", "Readout_photon_validation")
+
+    def plot_stub(simulation_result, photon_simulation_args, experimental_photon_data):
+        figure = _FakeFigure()
+        plot_calls.append((simulation_result, photon_simulation_args, experimental_photon_data, figure))
+        return figure, object()
+
+    namespace = {"Readout_photon_evolution_plot": plot_stub}
+    exec(
+        compile(ast.Module(body=[method], type_ignores=[]), str(MEASUREMENT_MASTER), "exec"),
+        namespace,
+    )
+    return namespace["Readout_photon_validation"]
+
+
+class _FakeFigure:
+    def __init__(self):
+        self.savefig_calls = []
+
+    def savefig(self, *args, **kwargs):
+        self.savefig_calls.append((args, kwargs))
 
 
 def _load_single_resonator_simulator():
@@ -195,26 +230,55 @@ class TestReadoutPhotonValidationResolver(unittest.TestCase):
 
 
 class TestReadoutPhotonValidationComposition(unittest.TestCase):
-    def test_validation_cell_uses_resolved_calibration_instead_of_global_ac_info(self):
+    def test_validation_cell_uses_visualize_workflow_without_extra_guard(self):
         source = READOUT_OPTIMIZATION.read_text(encoding="utf-8")
-        tree = ast.parse(source, filename=str(READOUT_OPTIMIZATION))
-        validation = next(
-            node
-            for node in ast.walk(tree)
-            if isinstance(node, ast.If)
-            and isinstance(node.test, ast.Name)
-            and node.test.id == "plot_photon_simulation_validation"
-        )
-        validation_source = ast.get_source_segment(source, validation)
+        validation_source = source.split(
+            "#%% Plot data: simulated photon evolution versus pulse-shaping experiment", 1
+        )[1].split("#%% QND_fidelity", 1)[0]
 
         self.assertIn("resolve_readout_pulse_shaping_photon_calibration", validation_source)
         self.assertNotIn("Ac_info", validation_source)
-        self.assertIn("photon_validation_calibration_pulse_type = \"Smooth_Square\"", source)
+        self.assertNotIn("plot_photon_simulation_validation", validation_source)
+        self.assertNotIn("Save_photon_simulation_validation", validation_source)
+        self.assertIn("Save_figure = True", validation_source)
         self.assertIn("calibration_pulse_type=photon_validation_calibration_pulse_type", validation_source)
         self.assertIn("pulse_type=photon_validation_calibration['actual_pulse_type']", validation_source)
         self.assertIn("pulse_shape_info=photon_validation_calibration['actual_pulse_shape_info']", validation_source)
-        self.assertIn("globals().get('id_rpsh')", validation_source)
-        self.assertIn("plt.show()", validation_source)
+        self.assertIn("Visualize().Readout_photon_validation(", validation_source)
+        self.assertNotIn("savefig", validation_source)
+        self.assertNotIn("plt.show()", validation_source)
+
+
+class TestReadoutPhotonValidationVisualizer(unittest.TestCase):
+    def test_visualizer_delegates_plot_and_uses_standard_optional_save(self):
+        plot_calls = []
+        visualize = _load_photon_validation_visualizer(plot_calls)
+        simulation_result = {"trajectory": object()}
+        photon_args = {"T0": 1e-6}
+        experimental_data = {"time": np.asarray([0.0]), "n_g": np.asarray([0.0])}
+
+        visualize(
+            object(),
+            simulation_result,
+            photon_args,
+            experimental_data,
+            True,
+            "graphs/",
+            "run-id",
+        )
+
+        self.assertEqual(plot_calls[0][:3], (simulation_result, photon_args, experimental_data))
+        self.assertEqual(len(plot_calls), 1)
+        save_args, save_kwargs = plot_calls[0][3].savefig_calls[0]
+        self.assertEqual(save_args[0], "graphs/Readout_photon_simulation_validation_run-id.png")
+        self.assertEqual(save_kwargs["dpi"], 1000)
+
+    def test_photon_evolution_helper_displays_with_current_backend(self):
+        source = VISUALIZED_LIBRARY.read_text(encoding="utf-8")
+        tree = _source_tree(VISUALIZED_LIBRARY)
+        plot = _find_function(tree, "Readout_photon_evolution_plot")
+
+        self.assertIn("plt.show()", ast.get_source_segment(source, plot))
 
 
 class TestSingleResonatorPhotonSimulation(unittest.TestCase):
@@ -254,7 +318,12 @@ class TestReadoutPhotonEvolutionOverlay(unittest.TestCase):
         photon_args = {"T0": 30e-9, "n_th": 0.1, "n_max": 3.0}
         experimental_data = {"time": np.asarray([5e-9, 15e-9]), "n_g": np.asarray([0.2, 1.2])}
 
-        figure, axis = plot(simulation_result, photon_args, experimental_data)
+        original_show = plt.show
+        plt.show = lambda: None
+        try:
+            figure, axis = plot(simulation_result, photon_args, experimental_data)
+        finally:
+            plt.show = original_show
 
         self.assertGreaterEqual(len(axis.lines), 5)
         self.assertEqual(len(axis.collections), 1)

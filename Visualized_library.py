@@ -5590,4 +5590,5 @@ def Readout_photon_evolution_plot(simulation_result,Photon_simulation_args,Exper
     axis.set_title('Readout photon evolution: R_amp = %.4g, duration = %.0f ns' %(R_amp_in,R_pulse_time_in*1e9))
     axis.grid(alpha=0.35,linestyle='--')
     axis.legend(loc='best',fontsize=8)
+    plt.show()
     return fig,axis
