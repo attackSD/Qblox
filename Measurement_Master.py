@@ -599,6 +599,7 @@ def Readout_pulse_filter_from_ac_stark(
     T_op: float | None = None,
     R_amp: float | None = None,
     R_pulse_time: float | None = None,
+    ringdown: float | None = None,
     pulse_type: str = "Square",
     pulse_shape_info: dict[str, Any] | None = None,
     n_max: float | None = None,
@@ -615,8 +616,8 @@ def Readout_pulse_filter_from_ac_stark(
     """Simulate or screen readout pulses using stored AC-Stark calibration.
 
     ``filter_enabled=False`` is direct model validation: it simulates the
-    requested ``R_amp`` and ``R_pulse_time`` exactly, with
-    ``ringdown = T_op - R_pulse_time``.  Photon limits are returned as
+    requested ``R_amp``, ``R_pulse_time``, and ``ringdown`` exactly, with
+    ``T_op = R_pulse_time + ringdown``.  Photon limits are returned as
     diagnostics but never reject or alter that pulse.
 
     ``filter_enabled=True`` reuses the duration-search pre-screen.  It accepts
@@ -710,12 +711,29 @@ def Readout_pulse_filter_from_ac_stark(
         }
 
     if not filter_enabled:
-        T_op = _require_positive("T_op", T_op)
         R_pulse_time = _require_positive("R_pulse_time", R_pulse_time)
-        if R_pulse_time > T_op:
-            raise ValueError("R_pulse_time must be less than or equal to T_op in direct mode.")
+        if ringdown is None:
+            if T_op is None:
+                raise ValueError(
+                    "Direct mode requires ringdown, or legacy T_op to derive ringdown."
+                )
+            T_op = _require_positive("T_op", T_op)
+            if R_pulse_time > T_op:
+                raise ValueError("R_pulse_time must be less than or equal to T_op in direct mode.")
+            ringdown = float(T_op - R_pulse_time)
+        else:
+            ringdown = float(ringdown)
+            if not np.isfinite(ringdown) or ringdown < 0:
+                raise ValueError("ringdown must be finite and non-negative in direct mode.")
+            derived_T_op = float(R_pulse_time + ringdown)
+            if T_op is not None:
+                T_op = _require_positive("T_op", T_op)
+                if not np.isclose(T_op, derived_T_op, rtol=1e-9, atol=1e-12):
+                    raise ValueError(
+                        "Direct-mode T_op must equal R_pulse_time + ringdown when both are supplied."
+                    )
+            T_op = derived_T_op
         selected_R_amp, R_amp_source = _resolve_R_amp(R_amp)
-        ringdown = float(T_op - R_pulse_time)
         # The simulator requires a positive threshold, but direct mode must not
         # use it as a constraint.  A finite maximum keeps the simulator's
         # diagnostics well-defined while the returned spec has direct semantics.

@@ -977,16 +977,17 @@ pulse_filter_calibration_pulse_type = None
 
 if not pulse_filter_enabled:
     # Model-validation mode: simulate and later measure exactly these pulse
-    # parameters. None uses Exper_config.Readout_data.R_amp[pulse_filter_q].
+    # parameters. The drive is off during ringdown. None uses
+    # Exper_config.Readout_data.R_amp[pulse_filter_q].
     pulse_filter_R_amp = None
     pulse_filter_R_pulse_time = 341e-9
-    pulse_filter_T_op = 500e-9
+    pulse_filter_ringdown = 159e-9
 
     pulse_filter_result = Readout_pulse_filter_from_ac_stark(
         q=pulse_filter_q,
-        T_op=pulse_filter_T_op,
         R_amp=pulse_filter_R_amp,
         R_pulse_time=pulse_filter_R_pulse_time,
+        ringdown=pulse_filter_ringdown,
         pulse_type=pulse_filter_pulse_type,
         pulse_shape_info=pulse_filter_pulse_shape_info,
         time_step=pulse_filter_time_step,

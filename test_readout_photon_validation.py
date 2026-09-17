@@ -544,7 +544,7 @@ class TestReadoutPulseFilterFromAcStark(unittest.TestCase):
                 "can_use": False,
                 "reason": "threshold_not_met",
                 "trajectory": {
-                    "time": np.asarray([0.0, 70e-9, 100e-9]),
+                    "time": np.asarray([0.0, 341e-9, 500e-9]),
                     "envelope": np.asarray([0.0, 0.05, 0.0]),
                     "n_g": np.asarray([0.0, 3.0, 0.3]),
                     "n_e": np.asarray([0.0, 2.0, 0.4]),
@@ -564,9 +564,9 @@ class TestReadoutPulseFilterFromAcStark(unittest.TestCase):
         )
         result = self.filter(
             q="q1",
-            T_op=100e-9,
             R_amp=0.05,
-            R_pulse_time=70e-9,
+            R_pulse_time=341e-9,
+            ringdown=159e-9,
             pulse_type="Gaussian",
             pulse_shape_info={"sigma": 10e-9},
             # These deliberately fail the filter thresholds.  Direct mode is
@@ -582,11 +582,12 @@ class TestReadoutPulseFilterFromAcStark(unittest.TestCase):
         spec = result["selected_pulse_spec"]
         self.assertEqual(self.pre_screen_calls, [])
         self.assertEqual(self.final_filter_calls[0][0], 0.05)
-        self.assertEqual(self.final_filter_calls[0][1], 70e-9)
+        self.assertEqual(self.final_filter_calls[0][1], 341e-9)
         self.assertNotIn("duration_step", self.final_filter_calls[0][2])
         self.assertEqual(spec["R_amp"], 0.05)
-        self.assertEqual(spec["R_pulse_time"], 70e-9)
-        self.assertAlmostEqual(spec["ringdown"], 30e-9)
+        self.assertEqual(spec["R_pulse_time"], 341e-9)
+        self.assertEqual(spec["ringdown"], 159e-9)
+        self.assertEqual(spec["T_op"], 500e-9)
         self.assertEqual(spec["selection_mode"], "direct")
         self.assertFalse(spec["filter_enabled"])
         self.assertIsNone(spec["filter_passed"])
@@ -608,6 +609,39 @@ class TestReadoutPulseFilterFromAcStark(unittest.TestCase):
                 pulse_shape_info={},
                 n_max=40,
                 n_th=1,
+                time_step=1e-9,
+                exper_config=self.exper_config,
+                anal_config=self.anal_config,
+                filter_enabled=False,
+            )
+        self.assertEqual(self.final_filter_calls, [])
+
+    def test_direct_mode_rejects_negative_ringdown_before_simulation(self):
+        with self.assertRaisesRegex(ValueError, "ringdown.*non-negative"):
+            self.filter(
+                q="q1",
+                R_amp=0.05,
+                R_pulse_time=70e-9,
+                ringdown=-1e-9,
+                pulse_type="Gaussian",
+                pulse_shape_info={},
+                time_step=1e-9,
+                exper_config=self.exper_config,
+                anal_config=self.anal_config,
+                filter_enabled=False,
+            )
+        self.assertEqual(self.final_filter_calls, [])
+
+    def test_direct_mode_rejects_inconsistent_legacy_T_op_and_ringdown(self):
+        with self.assertRaisesRegex(ValueError, "T_op.*R_pulse_time.*ringdown"):
+            self.filter(
+                q="q1",
+                T_op=100e-9,
+                R_amp=0.05,
+                R_pulse_time=70e-9,
+                ringdown=29e-9,
+                pulse_type="Gaussian",
+                pulse_shape_info={},
                 time_step=1e-9,
                 exper_config=self.exper_config,
                 anal_config=self.anal_config,
@@ -661,6 +695,7 @@ class TestReadoutPulseFilterRealSimulationPath(unittest.TestCase):
         spec = result["selected_pulse_spec"]
         self.assertEqual(spec["R_pulse_time"], 20e-9)
         self.assertAlmostEqual(spec["ringdown"], 30e-9)
+        self.assertEqual(spec["T_op"], 50e-9)
         self.assertEqual(spec["status"], "direct")
         self.assertTrue(spec["can_use"])
         self.assertEqual(
@@ -1297,6 +1332,11 @@ class TestReadoutPhotonValidationComposition(unittest.TestCase):
 
         self.assertIn("pulse_filter_enabled = False", step_two_source)
         self.assertIn("pulse_filter_R_pulse_time", step_two_source)
+        direct_source = step_two_source.split("if not pulse_filter_enabled:", 1)[1].split(
+            "else:", 1
+        )[0]
+        self.assertIn("pulse_filter_ringdown", direct_source)
+        self.assertNotIn("pulse_filter_T_op =", direct_source)
         self.assertIn("filter_enabled=False", step_two_source)
         self.assertIn("Visualize().Readout_photon_simulation(", step_two_source)
         self.assertIn("pulse_filter_R_amp_list", step_two_source)
