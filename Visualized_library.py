@@ -5540,3 +5540,54 @@ def Cross_correlation_parity_plot(result):
     return fig,fig1
 
 # %%
+
+
+#%% Readout photon pre-screen plot
+
+def Readout_photon_evolution_plot(simulation_result,Photon_simulation_args,Experimental_photon_data=None):
+    """Plot one simulated photon trajectory and optional calibrated photon data.
+
+    ``simulation_result`` is returned by ``Readout_pulse_shape_photon_filter``.
+    If supplied, ``Experimental_photon_data`` needs ``time`` in seconds and
+    one or more calibrated arrays among ``n_g``, ``n_e``, and ``n_bar``.
+    """
+    if 'trajectory' not in simulation_result:
+        raise KeyError('simulation_result needs trajectory; set store_trajectory=True.')
+    trajectory=simulation_result['trajectory']
+    R_amp_in=simulation_result['R_amp']
+    R_pulse_time_in=simulation_result['R_pulse_time']
+    T0=Photon_simulation_args['T0']
+
+    fig, axis=plt.subplots(figsize=(8,4.8),dpi=150,constrained_layout=True)
+    time_ns=np.asarray(trajectory['time'],dtype=float)*1e9
+    axis.plot(time_ns,trajectory['n_g'],color='tab:blue',lw=2.2,label=r'Simulation: $n_g(t)$')
+    axis.plot(time_ns,trajectory['n_e'],color='tab:orange',lw=2.2,linestyle='--',label=r'Simulation: $n_e(t)$')
+    axis.axvline(R_pulse_time_in*1e9,color='black',linestyle=':',lw=1.4,label='Pulse end')
+    axis.axvline(T0*1e9,color='gray',linestyle='--',lw=1.4,label=r'$T_0$')
+    if Photon_simulation_args.get('n_max') is not None:
+        axis.axhline(Photon_simulation_args['n_max'],color='tab:red',linestyle=':',lw=1.4,label=r'$n_{\rm max}$')
+    axis.axhline(Photon_simulation_args['n_th'],color='tab:green',linestyle='-.',lw=1.4,label=r'$n_{\rm th}$')
+
+    if Experimental_photon_data is not None:
+        if 'time' not in Experimental_photon_data:
+            raise KeyError('Experimental_photon_data needs time in seconds.')
+        experimental_time_ns=np.asarray(Experimental_photon_data['time'],dtype=float)*1e9
+        photon_keys=(('n_g','tab:blue',r'Experiment: $n_g$'),('n_e','tab:orange',r'Experiment: $n_e$'),('n_bar','tab:purple',r'Experiment: $\bar n$'))
+        has_photon_data=False
+        for key,color,label in photon_keys:
+            if key not in Experimental_photon_data:
+                continue
+            experimental_n=np.asarray(Experimental_photon_data[key],dtype=float)
+            if experimental_n.shape != experimental_time_ns.shape:
+                raise ValueError('Experimental %s must have the same shape as time.' %key)
+            axis.scatter(experimental_time_ns,experimental_n,color=color,s=28,marker='o',edgecolors='black',linewidths=0.4,label=label,zorder=3)
+            has_photon_data=True
+        if not has_photon_data:
+            raise KeyError('Experimental_photon_data needs n_g, n_e, or n_bar.')
+
+    axis.set_xlabel('Time [ns]')
+    axis.set_ylabel('Photon number')
+    axis.set_title('Readout photon evolution: R_amp = %.4g, duration = %.0f ns' %(R_amp_in,R_pulse_time_in*1e9))
+    axis.grid(alpha=0.35,linestyle='--')
+    axis.legend(loc='best',fontsize=8)
+    return fig,axis

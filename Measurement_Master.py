@@ -6,6 +6,604 @@ from Pulse_schedule_library import*
 from Visualized_library import*
 from Parameter_Space import*
 import Save
+from typing import Any
+import numpy as np
+#%% Readout photon pre-screen
+
+def _require_positive(name: str, value: Any) -> float:
+    value = float(value)
+    if not np.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} must be a finite positive number; got {value!r}.")
+    return value
+
+
+def _to_angular_rate(value: Any, frequency_unit: str, name: str) -> float:
+    value = _require_positive(name, value) if name == "kappa" else float(value)
+    if not np.isfinite(value):
+        raise ValueError(f"{name} must be finite; got {value!r}.")
+
+    unit = frequency_unit.lower().replace(" ", "")
+    if unit in {"rad/s", "radian/s", "radians/s"}:
+        return value
+    if unit in {"hz", "1/s", "s^-1"}:
+        return 2 * np.pi * value
+    raise ValueError("frequency_unit must be either 'rad/s' or 'Hz'.")
+
+
+def _smooth_square_envelope(
+    time: np.ndarray,
+    amplitude: float,
+    pulse_duration: float,
+    beta: float,
+    tau_edge: float,
+) -> np.ndarray:
+    """Reproduce the Smooth_Square window used by the optimization schedule."""
+    if pulse_duration <= 2 * tau_edge:
+        raise ValueError(
+            "Smooth_Square requires pulse_duration > 2 * tau_edge. "
+            "Reduce tau_edge or remove this candidate from the scan."
+        )
+
+    envelope = np.zeros_like(time, dtype=float)
+    in_pulse = (time >= 0) & (time < pulse_duration)
+    t = time[in_pulse]
+    rise = t < tau_edge
+    fall = t > (pulse_duration - tau_edge)
+    flat = ~(rise | fall)
+
+    values = np.empty_like(t)
+    values[rise] = 0.5 * amplitude * (1 - np.cos(np.pi * t[rise] / tau_edge))
+    values[flat] = amplitude
+    values[fall] = 0.5 * amplitude * (
+        1 + np.cos(np.pi * (t[fall] - (pulse_duration - tau_edge)) / tau_edge)
+    )
+
+    # ``beta`` is kept in the public arguments for compatibility with the
+    # existing schedule.  The current schedule's Smooth_Square branch does
+    # not use it either.
+    del beta
+    envelope[in_pulse] = values
+    return envelope
+
+
+def readout_drive_envelope(
+    time: np.ndarray,
+    amplitude: float,
+    pulse_duration: float,
+    pulse_type: str = "Square",
+    pulse_shape_info: dict[str, Any] | None = None,
+) -> np.ndarray:
+    """Return the dimensionless envelope that maps code amplitude to drive.
+
+    The supported names follow ``Readout_opt_abc_sche``: ``Square``,
+    ``Gaussian``, and ``Smooth_Square``.  ``DRACHMA`` is deliberately not
+    approximated here because its correction pulse needs additional device
+    parameters; use a matching custom waveform model before screening it.
+    """
+    pulse_shape_info = {} if pulse_shape_info is None else pulse_shape_info
+    pulse_type = str(pulse_type)
+
+    if pulse_type == "Square":
+        return amplitude * ((time >= 0) & (time < pulse_duration))
+
+    if pulse_type == "Gaussian":
+        sigma = float(pulse_shape_info.get("sigma", pulse_duration / 4))
+        _require_positive("Gaussian sigma", sigma)
+        envelope = amplitude * np.exp(-0.5 * ((time - pulse_duration / 2) / sigma) ** 2)
+        return envelope * ((time >= 0) & (time < pulse_duration))
+
+    if pulse_type == "Smooth_Square":
+        return _smooth_square_envelope(
+            time=time,
+            amplitude=amplitude,
+            pulse_duration=pulse_duration,
+            beta=float(pulse_shape_info.get("beta", 5)),
+            tau_edge=_require_positive("Smooth_Square tau_edge", pulse_shape_info.get("tau_edge", 8e-9)),
+        )
+
+    if pulse_type == "DRACHMA":
+        raise NotImplementedError(
+            "DRACHMA is not pre-screened by the generic cavity model. "
+            "Its state-dependent correction waveform must be supplied explicitly."
+        )
+
+    raise ValueError("pulse_type must be Square, Gaussian, Smooth_Square, or DRACHMA.")
+
+
+def simulate_readout_photon_dynamics(
+    *,
+    amplitude: float,
+    pulse_duration: float,
+    kappa: float,
+    delta_g: float,
+    delta_e: float,
+    drive_scale: float,
+    n_th: float,
+    T0: float,
+    time_step: float,
+    n_max: float | None = None,
+    pulse_type: str = "Square",
+    pulse_shape_info: dict[str, Any] | None = None,
+    frequency_unit: str = "rad/s",
+    post_drive_time: float | None = None,
+    enforce_midpoint: bool = True,
+    midpoint_tolerance: float = 1e-8,
+    return_trajectory: bool = False,
+) -> dict[str, Any]:
+    """Simulate one readout candidate and test its residual photon threshold.
+
+    ``drive_scale`` converts the amplitude used by the schedule to the drive
+    rate ``epsilon`` in the equation above.  It must be calibrated by the user;
+    a threshold in photons cannot be predicted from waveform amplitude alone.
+    """
+    pulse_duration = _require_positive("pulse_duration", pulse_duration)
+    time_step = _require_positive("time_step", time_step)
+    n_th = float(n_th)
+    if not np.isfinite(n_th) or n_th < 0:
+        raise ValueError(f"n_th must be finite and non-negative; got {n_th!r}.")
+    n_max_limit = n_max
+    if n_max_limit is not None:
+        n_max_limit = float(n_max_limit)
+        if not np.isfinite(n_max_limit) or n_max_limit < 0:
+            raise ValueError(f"n_max must be finite and non-negative; got {n_max_limit!r}.")
+    T0 = _require_positive("T0", T0)
+
+    kappa = _to_angular_rate(kappa, frequency_unit, "kappa")
+    delta_g = _to_angular_rate(delta_g, frequency_unit, "delta_g")
+    delta_e = _to_angular_rate(delta_e, frequency_unit, "delta_e")
+    drive_scale = _to_angular_rate(drive_scale, frequency_unit, "drive_scale")
+    if enforce_midpoint and not np.isclose(
+        delta_g, -delta_e, rtol=float(midpoint_tolerance), atol=0.0
+    ):
+        raise ValueError(
+            "Midpoint readout requires delta_g = -delta_e. "
+            "Set enforce_midpoint=False only when the readout tone is intentionally off-center."
+        )
+
+    if post_drive_time is None:
+        post_drive_time = 10 / kappa
+    post_drive_time = _require_positive("post_drive_time", post_drive_time)
+    total_time = max(T0, pulse_duration + post_drive_time)
+    time = np.arange(0, total_time + time_step, time_step)
+    if time[-1] < total_time:
+        time = np.append(time, total_time)
+
+    envelope = readout_drive_envelope(
+        time=time,
+        amplitude=float(amplitude),
+        pulse_duration=pulse_duration,
+        pulse_type=pulse_type,
+        pulse_shape_info=pulse_shape_info,
+    )
+    epsilon = drive_scale * envelope
+
+    alpha_g = np.zeros(time.size, dtype=complex)
+    alpha_e = np.zeros(time.size, dtype=complex)
+    lambda_g = kappa / 2 + 1j * delta_g
+    lambda_e = kappa / 2 + 1j * delta_e
+    decay_g = np.exp(-lambda_g * time_step)
+    decay_e = np.exp(-lambda_e * time_step)
+    drive_g = -1j * (1 - decay_g) / lambda_g
+    drive_e = -1j * (1 - decay_e) / lambda_e
+
+    # Exact step for a constant drive in each sampled interval.  This avoids
+    # numerical instability when a user chooses a coarser time_step.
+    for index in range(time.size - 1):
+        alpha_g[index + 1] = alpha_g[index] * decay_g + epsilon[index] * drive_g
+        alpha_e[index + 1] = alpha_e[index] * decay_e + epsilon[index] * drive_e
+
+    n_g = np.abs(alpha_g) ** 2
+    n_e = np.abs(alpha_e) ** 2
+    n_max_trace = np.maximum(n_g, n_e)
+    n_g_T0 = float(np.interp(T0, time, n_g))
+    n_e_T0 = float(np.interp(T0, time, n_e))
+    n_max_T0 = max(n_g_T0, n_e_T0)
+
+    after_pulse = time >= pulse_duration
+    threshold_indices = np.flatnonzero(after_pulse & (n_max_trace <= n_th))
+    T_op = float(time[threshold_indices[0]]) if threshold_indices.size else None
+    tail_pass = T_op is not None and T_op <= T0
+    peak_pass = n_max_limit is None or float(np.max(n_max_trace)) <= n_max_limit
+    status = "valid" if tail_pass and peak_pass else "invalid"
+    if not peak_pass:
+        reason = "peak_photons_above_n_max"
+    elif not tail_pass:
+        reason = "residual_photons_above_threshold_at_T0"
+    else:
+        reason = "threshold_met"
+
+    result: dict[str, Any] = {
+        "R_amp": float(amplitude),
+        "R_pulse_time": pulse_duration,
+        "amp": float(amplitude),
+        "du": pulse_duration,
+        "kappa": kappa,
+        "delta_g": delta_g,
+        "delta_e": delta_e,
+        "T_op": T_op,
+        "n_g_T0": n_g_T0,
+        "n_e_T0": n_e_T0,
+        "n_max_T0": n_max_T0,
+        "n_peak": float(np.max(n_max_trace)),
+        "n_max_limit": n_max_limit,
+        "status": status,
+        "can_use": status == "valid",
+        "reason": reason,
+    }
+    if return_trajectory:
+        result["trajectory"] = {
+            "time": time,
+            "envelope": envelope,
+            "n_g": n_g,
+            "n_e": n_e,
+        }
+    return result
+
+
+def _prepare_photon_simulation_args(
+    Photon_simulation_args: dict[str, Any],
+    store_trajectory_default: bool,
+) -> tuple[dict[str, Any], bool]:
+    """Normalize project-style simulation arguments for one pulse or a grid."""
+    required_simulation_keys = ("kappa", "drive_scale", "n_th", "T0")
+    missing_simulation_keys = [
+        key for key in required_simulation_keys if key not in Photon_simulation_args
+    ]
+    if missing_simulation_keys:
+        raise KeyError(
+            "Photon_simulation_args is missing: " + ", ".join(missing_simulation_keys)
+        )
+
+    simulation_kwargs = dict(Photon_simulation_args)
+    store_trajectories = bool(
+        simulation_kwargs.pop(
+            "store_trajectory",
+            simulation_kwargs.pop("store_trajectories", store_trajectory_default),
+        )
+    )
+    if "nMax" in simulation_kwargs:
+        if "n_max" in simulation_kwargs:
+            raise ValueError("Use n_max only; nMax is accepted only as a compatibility alias.")
+        simulation_kwargs["n_max"] = simulation_kwargs.pop("nMax")
+
+    delta_ge = simulation_kwargs.pop("delta_ge", None)
+    has_explicit_detunings = all(
+        key in simulation_kwargs for key in ("delta_g", "delta_e")
+    )
+    if delta_ge is not None and has_explicit_detunings:
+        raise ValueError("Provide either delta_ge or explicit delta_g/delta_e, not both.")
+    if delta_ge is not None:
+        delta_ge = float(delta_ge)
+        if not np.isfinite(delta_ge) or delta_ge < 0:
+            raise ValueError("delta_ge must be a finite non-negative detuning magnitude.")
+        simulation_kwargs["delta_g"] = delta_ge
+        simulation_kwargs["delta_e"] = -delta_ge
+    elif not has_explicit_detunings:
+        raise KeyError(
+            "Photon_simulation_args needs delta_ge for midpoint readout, "
+            "or both delta_g and delta_e."
+        )
+
+    simulation_kwargs.setdefault("time_step", 4e-9)
+    simulation_kwargs.setdefault("pulse_type", "Square")
+    simulation_kwargs.setdefault("pulse_shape_info", {})
+    simulation_kwargs.setdefault("frequency_unit", "rad/s")
+    simulation_kwargs.setdefault("enforce_midpoint", True)
+    return simulation_kwargs, store_trajectories
+
+
+def Readout_pulse_shape_photon_filter(
+    R_amp_in: float,
+    R_pulse_time_in: float,
+    Photon_simulation_args: dict[str, Any],
+) -> dict[str, Any]:
+    """Return whether one project-style readout pulse can be used.
+
+    ``R_amp_in`` and ``R_pulse_time_in`` use the same meanings as
+    ``Readout_opt_abc_sche``.  The result includes ``status``, ``reason``,
+    ``n_peak``, residual photons at ``T0``, and (by default) the complete
+    photon trajectory for the supplied waveform.
+    """
+    simulation_kwargs, store_trajectory = _prepare_photon_simulation_args(
+        Photon_simulation_args, store_trajectory_default=True
+    )
+    return simulate_readout_photon_dynamics(
+        amplitude=R_amp_in,
+        pulse_duration=R_pulse_time_in,
+        return_trajectory=store_trajectory,
+        **simulation_kwargs,
+    )
+
+
+def Readout_pulse_shape_photon_pre_screen(
+    R_amp_list: list[float],
+    T_op_list: list[float],
+    Photon_simulation_args: dict[str, Any],
+) -> dict[str, Any]:
+    """Find the longest safe readout duration for each ``R_amp`` and ``T_op``.
+
+    ``T_op`` is measured from the start of the first readout pulse to the
+    residual-photon deadline.  For every ``(R_amp, T_op)`` pair, this function
+    searches durations ``0 < R_pulse_time <= T_op`` and returns the *longest*
+    waveform which never exceeds ``n_max`` and has both state populations below
+    ``n_th`` at ``T_op``.  The associated wait after the first pulse is
+    ``ringdown = T_op - R_pulse_time``.
+
+    To reproduce the conservative behaviour of the legacy
+    ``Readout_length_filter.py``, ``reject_amp_if_full_T_op_exceeds_n_max``
+    defaults to ``True``: if continuously driving an amplitude until ``T_op``
+    exceeds ``n_max``, that amplitude/T_op pair is rejected before the duration
+    search.  Set it to ``False`` to permit a shorter pulse for that pair.
+
+    The returned ``valid_parameter_array`` has rows
+    ``[R_amp, R_pulse_time]``.  ``valid_candidates`` additionally records
+    ``T_op`` and ``ringdown`` for execution by the experiment.
+    """
+    R_amp_samples = np.asarray(R_amp_list, dtype=float)
+    T_op_samples = np.asarray(T_op_list, dtype=float)
+    if R_amp_samples.ndim != 1 or R_amp_samples.size == 0:
+        raise ValueError("R_amp_list must be a non-empty one-dimensional list.")
+    if T_op_samples.ndim != 1 or T_op_samples.size == 0:
+        raise ValueError("T_op_list must be a non-empty one-dimensional list.")
+    if not np.all(np.isfinite(T_op_samples)) or np.any(T_op_samples <= 0):
+        raise ValueError("Every T_op value must be finite and positive.")
+
+    simulation_args = dict(Photon_simulation_args)
+    # The duration search evaluates the residual at each supplied T_op, so an
+    # independent global T0 is neither needed nor used in this entry point.
+    simulation_args.setdefault("T0", float(np.max(T_op_samples)))
+    if "store_trajectory" not in simulation_args and "store_trajectories" not in simulation_args:
+        simulation_args["store_trajectory"] = False
+    duration_step = _require_positive(
+        "duration_step", simulation_args.pop("duration_step", simulation_args.get("time_step", 1e-9))
+    )
+    reject_amp_if_full_T_op_exceeds_n_max = bool(
+        simulation_args.pop("reject_amp_if_full_T_op_exceeds_n_max", True)
+    )
+    if "n_max" not in simulation_args and "nMax" not in simulation_args:
+        raise KeyError("Photon_simulation_args needs n_max for the duration search.")
+
+    candidate_table: list[dict[str, Any]] = []
+    valid_candidates: list[dict[str, Any]] = []
+    rejected_candidates: list[dict[str, Any]] = []
+    trajectories: dict[str, dict[str, np.ndarray]] = {}
+    valid_mask = np.zeros((len(R_amp_samples), len(T_op_samples)), dtype=bool)
+    for amp_index, R_amp_in in enumerate(R_amp_samples):
+        for T_op_index, T_op in enumerate(T_op_samples):
+            candidate_key = f"{amp_index}_{T_op_index}"
+            full_duration_args = dict(simulation_args, T0=float(T_op))
+            try:
+                full_duration = Readout_pulse_shape_photon_filter(
+                    R_amp_in, float(T_op), full_duration_args
+                )
+            except ValueError as error:
+                if "requires pulse_duration > 2 * tau_edge" not in str(error):
+                    raise
+                full_duration = None
+
+            if full_duration is None:
+                candidate = dict(
+                    R_amp=float(R_amp_in),
+                    R_pulse_time=None,
+                    amp=float(R_amp_in),
+                    du=None,
+                    T_op=float(T_op),
+                    ringdown=None,
+                    n_peak=None,
+                    status="invalid",
+                    can_use=False,
+                    reason="T_op_too_short_for_pulse_shape",
+                )
+            elif reject_amp_if_full_T_op_exceeds_n_max and not (
+                full_duration["n_peak"] <= full_duration["n_max_limit"]
+            ):
+                candidate = dict(full_duration)
+                candidate.update(
+                    T_op=float(T_op),
+                    ringdown=None,
+                    amp_index=amp_index,
+                    T_op_index=T_op_index,
+                    duration_index=T_op_index,
+                    candidate_key=candidate_key,
+                    status="invalid",
+                    can_use=False,
+                    reason="amp_reaches_n_max_before_T_op",
+                )
+            else:
+                duration_samples = np.arange(duration_step, float(T_op) + duration_step / 2, duration_step)
+                if duration_samples.size == 0 or not np.isclose(duration_samples[-1], T_op):
+                    duration_samples = np.append(duration_samples, float(T_op))
+                duration_samples = duration_samples[duration_samples <= float(T_op) + duration_step * 1e-9]
+
+                duration_candidates: list[dict[str, Any]] = []
+                for R_pulse_time_in in duration_samples:
+                    try:
+                        duration_candidate = Readout_pulse_shape_photon_filter(
+                            R_amp_in,
+                            float(R_pulse_time_in),
+                            dict(simulation_args, T0=float(T_op)),
+                        )
+                    except ValueError as error:
+                        # A short Smooth_Square pulse can be geometrically invalid
+                        # (duration <= 2*tau_edge); it is simply not a candidate.
+                        if "requires pulse_duration > 2 * tau_edge" in str(error):
+                            continue
+                        raise
+                    duration_candidates.append(duration_candidate)
+
+                feasible = [item for item in duration_candidates if item["can_use"]]
+                if feasible:
+                    candidate = dict(feasible[-1])
+                    candidate.update(
+                        T_op=float(T_op),
+                        ringdown=float(T_op - candidate["R_pulse_time"]),
+                        duration_search_count=len(duration_candidates),
+                    )
+                else:
+                    candidate = dict(full_duration)
+                    candidate.update(
+                        T_op=float(T_op),
+                        ringdown=None,
+                        duration_search_count=len(duration_candidates),
+                        status="invalid",
+                        can_use=False,
+                        reason="no_readout_duration_meets_n_th_at_T_op",
+                    )
+                candidate.update(
+                    amp_index=amp_index,
+                    T_op_index=T_op_index,
+                    duration_index=T_op_index,
+                    candidate_key=candidate_key,
+                )
+
+            candidate.update(
+                amp_index=amp_index,
+                T_op_index=T_op_index,
+                duration_index=T_op_index,
+                candidate_key=candidate_key,
+            )
+            if "trajectory" in candidate:
+                trajectories[candidate_key] = candidate.pop("trajectory")
+            candidate_table.append(candidate)
+            if candidate["can_use"]:
+                valid_mask[amp_index, T_op_index] = True
+                valid_candidates.append(candidate)
+            else:
+                rejected_candidates.append(candidate)
+
+    if valid_candidates:
+        valid_parameter_array = np.asarray(
+            [[item["R_amp"], item["R_pulse_time"]] for item in valid_candidates],
+            dtype=float,
+        )
+    else:
+        valid_parameter_array = np.empty((0, 2), dtype=float)
+    return {
+        "R_amp_samples": R_amp_samples,
+        "T_op_samples": T_op_samples,
+        "operation_time_samples": T_op_samples,
+        "candidate_table": candidate_table,
+        "valid_candidates": valid_candidates,
+        "rejected_candidates": rejected_candidates,
+        "valid_R_amp_list": valid_parameter_array[:, 0].tolist(),
+        "valid_R_pulse_time_list": valid_parameter_array[:, 1].tolist(),
+        "valid_R_amp_array": valid_parameter_array[:, 0],
+        "valid_R_pulse_time_array": valid_parameter_array[:, 1],
+        "valid_parameter_array": valid_parameter_array,
+        "valid_index": [
+            (item["amp_index"], item["duration_index"]) for item in valid_candidates
+        ],
+        "valid_mask": valid_mask,
+        "trajectories": trajectories,
+    }
+
+
+def Readout_photon_parameters_from_ac_stark(
+    Ac_info: dict[str, Any],
+    R_F: float,
+    circuit_scheme: str = "Notch_type",
+) -> dict[str, float | str]:
+    """Convert existing Notch-type AC-Stark calibration into model parameters.
+
+    ``R_amp`` and the AC-Stark ``Stark_amp`` must have the same Qblox waveform
+    amplitude convention.  The conversion follows the existing AC-Stark
+    ``n_predict`` equation and does not contact hardware.
+    """
+    if circuit_scheme != "Notch_type":
+        raise NotImplementedError("Purcell_filter needs its full two-mode drive model.")
+    required_keys = ("kc", "ki", "X_eff", "wiring_att")
+    missing_keys = [key for key in required_keys if key not in Ac_info]
+    if missing_keys:
+        raise KeyError("Ac_info is missing: " + ", ".join(missing_keys))
+    R_F = _require_positive("R_F", R_F)
+
+    hbar = 1.054571800e-34
+    kc = 2 * np.pi * float(Ac_info["kc"])
+    ki = 2 * np.pi * float(Ac_info["ki"])
+    omega_ro = 2 * np.pi * R_F
+    sample_power_per_R_amp2 = 10 ** (-float(Ac_info["wiring_att"]) / 10) / 50
+    drive_scale = np.sqrt(kc / 2 * sample_power_per_R_amp2 / (hbar * omega_ro))
+    return {
+        "kappa": kc + ki,
+        "delta_ge": 2 * np.pi * float(Ac_info["X_eff"]),
+        "drive_scale": drive_scale,
+        "frequency_unit": "rad/s",
+    }
+
+
+def Readout_pulse_shape_simulation(
+    Monitor_args: dict[str, Any],
+    Photon_simulation_args: dict[str, Any],
+) -> dict[str, Any]:
+    """Pre-screen the full readout amplitude/duration grid without hardware.
+
+    Required keys in ``Photon_simulation_args`` are ``kappa``, ``drive_scale``,
+    ``n_th``, and ``T0``.  For midpoint readout, provide ``delta_ge`` as the
+    magnitude of either state's detuning; the function sets
+    ``delta_g=delta_ge`` and ``delta_e=-delta_ge``.  Alternatively, provide
+    explicit ``delta_g`` and ``delta_e``.  The midpoint relation is checked by
+    default.
+    """
+    required_monitor_keys = (
+        "R_amp_start",
+        "R_amp_end",
+        "R_amp_points",
+        "operation_time_start",
+        "operation_time_resolution",
+        "ope_step",
+    )
+    missing_monitor_keys = [key for key in required_monitor_keys if key not in Monitor_args]
+    if missing_monitor_keys:
+        raise KeyError(f"Monitor_args is missing: {', '.join(missing_monitor_keys)}")
+
+    ope_points = int(Monitor_args["ope_step"]) + 1
+    operation_time_samples = np.linspace(
+        Monitor_args["operation_time_start"],
+        Monitor_args["operation_time_start"]
+        + Monitor_args["operation_time_resolution"] * Monitor_args["ope_step"],
+        ope_points,
+    )
+    R_amp_samples = np.linspace(
+        Monitor_args["R_amp_start"],
+        Monitor_args["R_amp_end"],
+        int(Monitor_args["R_amp_points"]),
+    )
+
+    simulation_kwargs, store_trajectories = _prepare_photon_simulation_args(
+        Photon_simulation_args, store_trajectory_default=False
+    )
+
+    candidate_table: list[dict[str, Any]] = []
+    trajectories: dict[str, dict[str, np.ndarray]] = {}
+    for amp_index, amplitude in enumerate(R_amp_samples):
+        for duration_index, pulse_duration in enumerate(operation_time_samples):
+            candidate = simulate_readout_photon_dynamics(
+                amplitude=float(amplitude),
+                pulse_duration=float(pulse_duration),
+                return_trajectory=store_trajectories,
+                **simulation_kwargs,
+            )
+            candidate["amp_index"] = amp_index
+            candidate["duration_index"] = duration_index
+            candidate["candidate_key"] = f"{amp_index}_{duration_index}"
+            if store_trajectories:
+                trajectories[candidate["candidate_key"]] = candidate.pop("trajectory")
+            candidate_table.append(candidate)
+
+    valid_candidates = [item for item in candidate_table if item["status"] == "valid"]
+    return {
+        "R_amp_samples": R_amp_samples,
+        "operation_time_samples": operation_time_samples,
+        "candidate_table": candidate_table,
+        "valid_candidates": valid_candidates,
+        "valid_index": [(item["amp_index"], item["duration_index"]) for item in valid_candidates],
+        "grid_shape": (len(R_amp_samples), len(operation_time_samples)),
+        "valid_count": len(valid_candidates),
+        "rejected_count": len(candidate_table) - len(valid_candidates),
+        "trajectories": trajectories,
+    }
+
+
 
 
 #%%
@@ -793,6 +1391,33 @@ class Analysis_engine():
                 Collect.append(fit)
             analysis_result=dict(data_fit=Collect)
             return analysis_result    
+
+        def Readout_pulse_shaping_photon_number(self,Analysis_result,time_samples,Ac_info,baseline_time_max:float=0):
+            """Convert pulse-shaping AC-Stark fits into calibrated photon data.
+
+            ``time_samples`` are the pi-pulse start times relative to the
+            Stark/readout-pulse start in ``Readout_pulse_shaping_sche``.  The
+            returned ``n_g`` is appropriate for comparison with the simulated
+            ground-state cavity trajectory, because the cavity is in |g> up to
+            the spectroscopy pi pulse.  Negative-delay points are used only to
+            remove a residual photon-number offset when they are present.
+            """
+            required_keys=('f01_bare','X_eff')
+            missing_keys=[key for key in required_keys if key not in Ac_info]
+            if missing_keys:
+                raise KeyError('Ac_info is missing: '+', '.join(missing_keys))
+            time=np.asarray(time_samples,dtype=float)
+            f01=np.asarray([fit.attrs['f01_fit'] for fit in Analysis_result['data_fit']],dtype=float)
+            if time.ndim!=1 or f01.ndim!=1 or time.shape!=f01.shape:
+                raise ValueError('time_samples and pulse-shaping fit results must be matching one-dimensional arrays.')
+            X_eff=float(Ac_info['X_eff'])
+            if not np.isfinite(X_eff) or X_eff==0:
+                raise ValueError('Ac_info[X_eff] must be a finite non-zero value.')
+            n_g=(float(Ac_info['f01_bare'])-f01-X_eff)/(2*X_eff)
+            baseline_mask=time<baseline_time_max
+            if np.any(baseline_mask):
+                n_g=n_g-np.mean(n_g[baseline_mask])
+            return dict(time=time,n_g=n_g,f01=f01,baseline_mask=baseline_mask)
 
         def Flux_crosstalk_two_tone(self,Raw_data:Measurement_Master,Processed_data,fit_info):
             V_target, V_meas=[],[]

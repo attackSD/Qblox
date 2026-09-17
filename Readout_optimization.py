@@ -7,7 +7,7 @@ Anal_config= Analysis_parameters(Analysis_data)
 from Measurement_Master import*
 from Save import*
 #%matplotlib qt
-%matplotlib inline
+# %matplotlib inline  # Notebook magic; not required by standard Python.
 
        
 #%% Qubit_state_avg_timetrace -------------------------------------------------------------------------------------------------------------------------
@@ -166,8 +166,8 @@ def Qubit_state_single_shot(shots:int=1000,Active_reset:bool=False,Active_reset_
 
 
 Raw_data_collect_1Qss, Process_data_1Qss, id_1Qss= Qubit_state_single_shot(shots = 10000,
-                                                                           Active_reset= False,
-                                                                           Active_reset_buffer_time=2*1e-6,
+                                                                           Active_reset= True,
+                                                                           Active_reset_buffer_time=8*1e-6,
                                                                            Reset_cycle=1,
                                                                             run   = True,
                                                                             q     = 'q1',
@@ -295,17 +295,17 @@ def Readout_F_amp_full_optimization(ro_f_center:float,ro_span_Hz:int,R_amp_low:f
 
 
 
-Raw_data_R_full_opt,Process_data_R_full_opt,id_R_full_opt = Readout_F_amp_full_optimization(ro_f_center   = 5.997*1e9,
-                                                                                            ro_span_Hz    = 4e6,
+Raw_data_R_full_opt,Process_data_R_full_opt,id_R_full_opt = Readout_F_amp_full_optimization(ro_f_center   = 4.9123*1e9,
+                                                                                            ro_span_Hz    = 0.5e6,
                                                                                             R_amp_low     = 0.05, 
-                                                                                            R_amp_high    = 0.3, 
+                                                                                            R_amp_high    = 0.2, 
                                                                                             shots         = 1000,
-                                                                                            f_points      = 101,
+                                                                                            f_points      = 201,
                                                                                             p_points      = 11,
                                                                                             Active_reset= True,
-                                                                                            Active_reset_buffer_time=1.5*1e-6,
+                                                                                            Active_reset_buffer_time=5*1e-6,
                                                                                             run           = True,
-                                                                                            q             = 'q0',
+                                                                                            q             = 'q1',
                                                                                             Save          = True,
                                                                                             Save_additional_args="PA_off")
 
@@ -315,13 +315,13 @@ Raw_data_R_full_opt,Process_data_R_full_opt,id_R_full_opt = Readout_F_amp_full_o
 Save_figure=True # Without save the data, you can't save the graph
 q= Raw_data_R_full_opt['g'].meas_q
 
-anal_info=dict(T1=55*1e-6, tau= Exper_config.Readout_data.R_integration[q], 
+anal_info=dict(T1=55*1e-6, tau= Exper_config.Readout_data.R_integration[q],
                f01=Exper_config.XY_data.f01[q])
-fit_info=dict(target_Ql=4000,electric_delay=None, # if electric_delay != None => electric_delay is fixed by given value when fitting
-              f_bare_given=5.966*1e9,fit_amp_index=[0,-1]) # indicate the amplitude fitting range (index) 
+fit_info=dict(target_Ql=200000,electric_delay=None, # if electric_delay != None => electric_delay is fixed by given value when fitting
+              f_bare_given=4.912*1e9,fit_amp_index=[0,-1]) # indicate the amplitude fitting range (index) 
 plot_info=dict(linecut_p=-1,
                linecut_f=11,
-               plot_amp_index=[0,-1]) # indicate the amplitude range (index) of 
+               plot_amp_index=[0,-1]) # indicate the amplitude range (index) of
                                       # readout frequency vs amplitude map
  
 result_R_full_opt= Analysis_engine().Readout_amp_F_optimization_1Q(Raw_data_R_full_opt,Process_data_R_full_opt,anal_info)
@@ -420,14 +420,14 @@ def Readout_amp_optimization(R_amp_low:float,R_amp_high:float,shots:int=1000,poi
 
  #This R_amp optimization is based on the R_amp vs f_eff_bare relation
 
-Raw_data_R_amp_opt,Process_data_R_amp_opt,id_R_amp_opt = Readout_amp_optimization(R_amp_low  = 0.1,
-                                                                                    R_amp_high = 1,
+Raw_data_R_amp_opt,Process_data_R_amp_opt,id_R_amp_opt = Readout_amp_optimization(R_amp_low  = 0.05,
+                                                                                    R_amp_high = 0.2,
                                                                                     shots      = 5000,
                                                                                     points     = 41,
                                                                                     Active_reset= True,
-                                                                                    Active_reset_buffer_time=1.5*1e-6,
+                                                                                    Active_reset_buffer_time=5*1e-6,
                                                                                     run        = True,
-                                                                                    q          = 'q0',
+                                                                                    q          = 'q1',
                                                                                     Save       = True,
                                                                                     Save_additional_args="PA_off")
 
@@ -440,8 +440,8 @@ q= Raw_data_R_amp_opt[0]['g'].meas_q
 anal_info=dict(T1=55*1e-6, tau= Exper_config.Readout_data.R_integration[q], 
                f01=Exper_config.XY_data.f01[q],
                 fixed_sigma_on=False,
-               fixed_sigma_value=0.002143621,)
-plot_info=dict(linecut=12)
+               fixed_sigma_value=0.00029527029544245965,)
+plot_info=dict(linecut=-1)
 
 
 result_R_amp_opt= Analysis_engine().Readout_amp_optimization_1Q(Raw_data_R_amp_opt,Process_data_R_amp_opt,anal_info)
@@ -451,9 +451,9 @@ Visualize().Readout_amp_optimization_1Q(Raw_data_R_amp_opt,Process_data_R_amp_op
          
 #%%  Update both readout amplitude and corresponding effective bare frequency -------------------------------------------------------------------------------------------------------------------------
 update= True #! Need to do "Qubit_state_single_shot" and update threshold again (if you want to do the active reset)
-q= 'q0' #!  Don't forget to adjust
+q= 'q1' #!  Don't forget to adjust
 f_bare_info= Anal_config.Readout_data.f_eff_bare[q]
-desired_R_amp = 0.7
+desired_R_amp = 0.1
 desired_R_F   = f_eff_bare_func(desired_R_amp,f_bare_info['a'],f_bare_info['b'],f_bare_info['f_bare'])
     
 if update:
@@ -545,13 +545,13 @@ def Readout_inte_optimization(R_inte_min:float,R_inte_resolution:float,R_inte_st
 
 
 Raw_data_R_inte_opt,Process_data_R_inte_opt,id_R_inte_opt =  Readout_inte_optimization( R_inte_min        = 100e-9,
-                                                                                        R_inte_resolution = 50e-9, 
-                                                                                        R_inte_step       = 30,
+                                                                                        R_inte_resolution = 250e-9, 
+                                                                                        R_inte_step       = 50,
                                                                                         shots             = 5000,
                                                                                         Active_reset      = True,
                                                                                         Active_reset_buffer_time=1.5*1e-6,
                                                                                         run               = True,
-                                                                                        q                 = 'q0',
+                                                                                        q                 = 'q1',
                                                                                         Save              = True,
                                                                                         Save_additional_args="PA_off")
 
@@ -576,7 +576,7 @@ desired_R_pulse_time= 800*1e-9
 q= Raw_data_R_inte_opt[0]['g'].meas_q
 
 if update:
-    Update_Readout.R_pulse_time(Exper_config,q,desired_R_pulse_time)             
+    Update_Readout.R_pulse_time(Exper_config,q,desired_R_pulse_time)
        
        
 
@@ -651,20 +651,20 @@ def Ac_stark_shift(Starkamp_start:float,Starkamp_end:float,xyamp:float,xyf_LO:fl
     
 
 Raw_data_acss, Process_data_acss, id_acss = Ac_stark_shift( Starkamp_start=0.001,
-                                                            Starkamp_end=0.6,  
+                                                            Starkamp_end=0.10,  
                                                             xyamp=0.05,
-                                                            xyf_LO=4.8e9,
-                                                            xyf_start=4.6e9,
-                                                            xyf_end=4.75e9,
+                                                            xyf_LO=3.2e9,
+                                                            xyf_start=3.04e9,
+                                                            xyf_end=3.07e9,
                                                             n_avg=100,
                                                             Starkamp_points=41,
                                                             f_points=301,
-                                                            Active_reset=True,
-                                                            Active_reset_buffer_time=1.5*1e-6,
+                                                            Active_reset=False,
+                                                            Active_reset_buffer_time=3*1e-6,
                                                             run=True,
-                                                            q='q0',
+                                                            q='q1',
                                                             Save=True,
-                                                            Save_additional_args="PA_off") 
+                                                            Save_additional_args="PA_off")
 
 
 #%% Plot data: Ac_stark_shift -------------------------------------------------------------------------------------------------------------------------
@@ -674,7 +674,7 @@ q= Raw_data_acss.meas_q
 P_rescale=True
 plot_info=dict(P_rescale=P_rescale, #normalize contrast to population
                Dis=D_two_states(Exper_config.Acquisition_data.IQ_g[q],Exper_config.Acquisition_data.IQ_e[q],P_rescale),
-               linecut=0, 
+               linecut=0,
                readout_qubit_info=True,
                color_bound=True,
                bound_value=[0,1])
@@ -713,7 +713,8 @@ if update:
 def Readout_pulse_shaping(Stark_amp:float,Stark_Du:float,ring_down:float,
                           xyf_LO:float,xyf_start:float=4e9,xyf_end:float=4.2e9,
                           pi_pulse_delay_time:float=None, 
-                          n_avg:int=1000,delay_points:int=11,f_points:int=201,Active_reset:bool=False,Active_reset_buffer_time:float=3*1e-6,run:bool=True,q:str='q0',Save:bool=False,Save_additional_args:str=''):
+                          n_avg:int=1000,delay_points:int=11,f_points:int=201,Active_reset:bool=False,Active_reset_buffer_time:float=3*1e-6,run:bool=True,q:str='q0',Save:bool=False,Save_additional_args:str='',
+                          Stark_pulse_type: str | None = None,Stark_pulse_shape_info: dict | None = None):
     save_time_info={}
     hw_c= set_LO_frequency(Exper_config.device,q=q,type='xy',LO_frequency=xyf_LO)
     sche_func= Readout_pulse_shaping_sche
@@ -731,6 +732,8 @@ def Readout_pulse_shaping(Stark_amp:float,Stark_Du:float,ring_down:float,
                             Exper_config_input=Exper_config,
                             Active_reset=Active_reset,
                             Active_reset_buffer_time= Active_reset_buffer_time,
+                            Stark_pulse_type=Stark_pulse_type,
+                            Stark_pulse_shape_info=Stark_pulse_shape_info,
                             )
     if run:
         mission=dict(title="Readout_pulse_shaping",
@@ -754,6 +757,8 @@ def Readout_pulse_shaping(Stark_amp:float,Stark_Du:float,ring_down:float,
                                     XY_LO=xyf_LO,
                                     Active_reset=Active_reset,
                                     Active_reset_buffer_time=Active_reset_buffer_time,
+                                    Stark_pulse_type=Stark_pulse_type,
+                                    Stark_pulse_shape_info=Stark_pulse_shape_info,
                                     ),
                         )
         start_time= datetime.now()
@@ -779,22 +784,29 @@ def Readout_pulse_shaping(Stark_amp:float,Stark_Du:float,ring_down:float,
         spec_sched_kwargs['pi_pulse_delay']= sweep_para2.reshape(sweep_para2.shape or (1,))[0]
         pulse_preview(Exper_config.device,sche_func,spec_sched_kwargs)
     return None, None, None
-    
 
-Raw_data_rpsh, Process_data_rpsh,id_rpsh= Readout_pulse_shaping(Stark_amp=0.6, 
-                                                                Stark_Du=3*1e-6, 
-                                                                ring_down=1.5*1e-6, 
-                                                                xyf_LO=5e9,
-                                                                xyf_start=4.6e9,
-                                                                xyf_end=4.8e9,
-                                                                pi_pulse_delay_time=4*1e-6,
-                                                                n_avg=100,
+# Target-pulse waveform parameters. For Smooth_Square, these retain the old
+# waveform by default: beta controls edge steepness and tau_edge is edge time.
+# Square and Gaussian use {}; DRACHMA requires dict(kl=..., X_eff=...).
+Stark_pulse_shape_info = dict(beta=5,
+                              tau_edge=8e-9)
+
+Raw_data_rpsh, Process_data_rpsh,id_rpsh= Readout_pulse_shaping(Stark_amp=0.1,
+                                                                Stark_Du=15*1e-6,
+                                                                ring_down=5*1e-6,
+                                                                xyf_LO=3.2e9,
+                                                                xyf_start=3e9,
+                                                                xyf_end=3.1e9,
+                                                                pi_pulse_delay_time=20*1e-6,
+                                                                Stark_pulse_type='Gaussian',
+                                                                Stark_pulse_shape_info=Stark_pulse_shape_info,
+                                                                n_avg=50,
                                                                 delay_points=101,
-                                                                f_points=401,
+                                                                f_points=301,
                                                                 Active_reset=True,
-                                                                Active_reset_buffer_time=1.5*1e-6,
+                                                                Active_reset_buffer_time=5*1e-6,
                                                                 run=True,
-                                                                q='q0',
+                                                                q='q1',
                                                                 Save=True,
                                                                 Save_additional_args="PA_off") 
 
@@ -803,10 +815,11 @@ Raw_data_rpsh, Process_data_rpsh,id_rpsh= Readout_pulse_shaping(Stark_amp=0.6,
 
 Save_figure= True # Without save the data, you can't save the graph
 q= Raw_data_rpsh.meas_q
-P_rescale=True
+# print(Anal_config.Readout_data.ac_Stark[q]['Smooth_Square'])
+P_rescale=False
 plot_info=dict(P_rescale=P_rescale, #normalize contrast to population
                Dis=D_two_states(Exper_config.Acquisition_data.IQ_g[q],Exper_config.Acquisition_data.IQ_e[q],P_rescale),
-               linecut=0, 
+               linecut=0,
                readout_qubit_info=True,
                color_bound=True,
                bound_value=[0,1],
@@ -814,7 +827,7 @@ plot_info=dict(P_rescale=P_rescale, #normalize contrast to population
 
 fit_info=dict(Photon_convert=True,
               Ac_info=Anal_config.Readout_data.ac_Stark[q][Exper_config.Readout_data.pulse_type[q]],
-              X_eff=Anal_config.Readout_data.ac_Stark[q]['X_eff']) 
+              X_eff=Anal_config.Readout_data.ac_Stark[q]['Smooth_Square']['X_eff'])
 
 
 result_rpsh= Analysis_engine().Readout_pulse_shaping(Raw_data_rpsh,Process_data_rpsh)
@@ -921,29 +934,68 @@ result_RILB= Analysis_engine().RILB(Raw_data_RILB,Process_data_RILB,plot_info)
 
 #%% Readout_pulse_shape_full_optimization 
 
-def Readout_pulse_shape_full_optimization(Monitor_args:dict,run:bool=True,q:str='q0',Save:bool=False,Save_additional_args:str=''):
+def Readout_pulse_shape_full_optimization(Monitor_args:dict,run:bool=True,q:str='q0',Save:bool=False,Save_additional_args:str='',Photon_simulation_args:dict=None,Photon_simulation_result:dict=None,R_amp_list:list=None,T_op_list:list=None):
     save_time_info={}
     sche_func = Readout_opt_abc_sche  
-    LO= Exper_config.XY_data.f01[q]+Exper_config.XY_data.IF[q]
-    hw_c= set_LO_frequency(Exper_config.device,q=q,type='xy',LO_frequency=LO)
     shots= Monitor_args['shots']
     ringdown= Monitor_args['ringdown']
-    ope_max=Monitor_args['operation_time_start']+Monitor_args['operation_time_resolution']*Monitor_args['ope_step']
-    ope_points= Monitor_args['ope_step']+1
-    operation_time_samples = np.linspace(Monitor_args['operation_time_start'],ope_max,ope_points)
-    R_amp_samples= np.linspace(Monitor_args['R_amp_start'],Monitor_args['R_amp_end'],Monitor_args['R_amp_points'])
+    if (R_amp_list is None) != (T_op_list is None):
+        raise ValueError('Provide both R_amp_list and T_op_list, or neither.')
+    if R_amp_list is None:
+        ope_max=Monitor_args['operation_time_start']+Monitor_args['operation_time_resolution']*Monitor_args['ope_step']
+        ope_points= Monitor_args['ope_step']+1
+        operation_time_samples = np.linspace(Monitor_args['operation_time_start'],ope_max,ope_points)
+        R_amp_samples= np.linspace(Monitor_args['R_amp_start'],Monitor_args['R_amp_end'],Monitor_args['R_amp_points'])
+    else:
+        R_amp_samples=np.asarray(R_amp_list,dtype=float)
+        operation_time_samples=np.asarray(T_op_list,dtype=float)
+        if R_amp_samples.ndim != 1 or R_amp_samples.size == 0:
+            raise ValueError('R_amp_list must be a non-empty one-dimensional list.')
+        if operation_time_samples.ndim != 1 or operation_time_samples.size == 0:
+            raise ValueError('T_op_list must be a non-empty one-dimensional list.')
+        ope_points=len(operation_time_samples)
     Raw_data_collect = {}
     Save_data_collect= {}
 
-    def exp_dep_sched(exp_type,R_amp_in,R_pulse_time_in,data,data_save):
+    if Photon_simulation_args is not None and Photon_simulation_result is not None:
+        raise ValueError('Provide Photon_simulation_args or Photon_simulation_result, not both.')
+    if Photon_simulation_args is not None:
+        if R_amp_list is None:
+            Photon_simulation_result = Readout_pulse_shape_simulation(Monitor_args,Photon_simulation_args)
+        else:
+            Photon_simulation_result = Readout_pulse_shape_photon_pre_screen(R_amp_samples,operation_time_samples,Photon_simulation_args)
+
+    simulation_candidate_map={}
+    valid_candidate_index=None
+    if Photon_simulation_result is not None:
+        if not np.allclose(R_amp_samples,Photon_simulation_result['R_amp_samples']) or not np.allclose(operation_time_samples,Photon_simulation_result['operation_time_samples']):
+            raise ValueError('Photon_simulation_result does not match the current R_amp/T_op scan grid.')
+        simulation_candidate_map={(item['amp_index'],item['duration_index']):item for item in Photon_simulation_result['candidate_table']}
+        valid_candidate_index=set(Photon_simulation_result['valid_index'])
+        print('\033[32m Photon pre-screen: %.0f / %.0f candidates satisfy n_th at T_op. \033[0m' %(len(valid_candidate_index),len(simulation_candidate_map)))
+        if len(valid_candidate_index)==0:
+            print('\033[33m No candidate passed the photon pre-screen; no hardware measurement was started. \033[0m')
+            return [],[],None
+
+    LO= Exper_config.XY_data.f01[q]+Exper_config.XY_data.IF[q]
+    hw_c= set_LO_frequency(Exper_config.device,q=q,type='xy',LO_frequency=LO)
+
+    def exp_dep_sched(exp_type,R_amp_in,R_pulse_time_in,ringdown_in,data,data_save,simulation_candidate=None):
         sched_kwargs = dict(q=q,
                             exp_type=exp_type,
-                            ringdown=ringdown,
+                            ringdown=ringdown_in,
                             R_amp_in=R_amp_in,
                             R_pulse_time_in=R_pulse_time_in,
                             Exper_config_input=Exper_config
                             )
         if run:
+            mission_add_kwargs=dict(exp_type=exp_type,
+                                    R_amp_samples=R_amp_samples,
+                                    T_op_samples=operation_time_samples,
+                                    R_pulse_time=R_pulse_time_in,
+                                    ringdown=ringdown_in)
+            if simulation_candidate is not None:
+                mission_add_kwargs.update(photon_simulation=simulation_candidate)
             mission =  dict(title="Readout_pulse_shape_full_optimization",
                             meas_q=q,
                             quantum_device_input=Exper_config.device,
@@ -959,10 +1011,7 @@ def Readout_pulse_shape_full_optimization(Monitor_args:dict,run:bool=True,q:str=
                             n_avg_or_shots=shots,
                             real_imag=True,
                             times=1,
-                            add_kwargs=dict(exp_type=exp_type,
-                                            R_amp_samples=R_amp_samples,
-                                            operation_time_samples=operation_time_samples,
-                                            ringdown=ringdown),
+                            add_kwargs=mission_add_kwargs,
                             )
             Raw_data= Measurement_Master(mission)
             Raw_data.Run(multiplexed=False,active_reset=False,default_num_channels=2)
@@ -981,9 +1030,21 @@ def Readout_pulse_shape_full_optimization(Monitor_args:dict,run:bool=True,q:str=
             for j in range(ope_points):
                 data = {}
                 data_save={}
-                exp_dep_sched('a',R_amp_samples[i],operation_time_samples[j],data,data_save)
-                exp_dep_sched('b',R_amp_samples[i],operation_time_samples[j],data,data_save)
-                exp_dep_sched('c',R_amp_samples[i],operation_time_samples[j],data,data_save)
+                candidate=simulation_candidate_map.get((i,j))
+                if valid_candidate_index is not None and (i,j) not in valid_candidate_index:
+                    Raw_data.append(None)
+                    Save_data.append(None)
+                    Process_data.append(None)
+                    continue
+                if candidate is None:
+                    R_pulse_time_in=operation_time_samples[j]
+                    ringdown_in=ringdown
+                else:
+                    R_pulse_time_in=candidate['R_pulse_time']
+                    ringdown_in=candidate.get('ringdown',ringdown)
+                exp_dep_sched('a',R_amp_samples[i],R_pulse_time_in,ringdown_in,data,data_save,candidate)
+                exp_dep_sched('b',R_amp_samples[i],R_pulse_time_in,ringdown_in,data,data_save,candidate)
+                exp_dep_sched('c',R_amp_samples[i],R_pulse_time_in,ringdown_in,data,data_save,candidate)
                 Raw_data.append(data)
                 Save_data.append(data_save)
                 Process_data.append(Data_processing().Readout_abc_calibration(data))
@@ -995,19 +1056,34 @@ def Readout_pulse_shape_full_optimization(Monitor_args:dict,run:bool=True,q:str=
         save_time_info.update({"Exp_end_time":end_time})
 
         if Save is True:
-            Save_additional_args+='_'
-            title=Save_additional_args+Save_data_collect[0][0]['a'].title
-            id= Save_to_Mongo_in_chunk(Save_format(paths,q,title,save_time_info,hw_c,Exper_config,Anal_config,Save_data_collect))
-            Write_txt(Save_graph_path,q,title,id,start_time,end_time)
+            first_saved_point=next((point for R_amp_data in Save_data_collect for point in R_amp_data if point is not None),None)
+            if first_saved_point is None:
+                id=None
+            else:
+                Save_additional_args+='_'
+                title=Save_additional_args+first_saved_point['a'].title
+                id= Save_to_Mongo_in_chunk(Save_format(paths,q,title,save_time_info,hw_c,Exper_config,Anal_config,Save_data_collect))
+                Write_txt(Save_graph_path,q,title,id,start_time,end_time)
         else: 
             id=None  
 
         return Raw_data_collect, Process_data_collect, id
+    if valid_candidate_index is None:
+        preview_index=(0,0)
+    else:
+        preview_index=next(iter(valid_candidate_index))
     data = {}
     data_save={}
-    exp_dep_sched('a',R_amp_samples[0],operation_time_samples[0],data,data_save)
-    exp_dep_sched('b',R_amp_samples[0],operation_time_samples[0],data,data_save)
-    exp_dep_sched('c',R_amp_samples[0],operation_time_samples[0],data,data_save)
+    candidate=simulation_candidate_map.get(preview_index)
+    if candidate is None:
+        R_pulse_time_in=operation_time_samples[preview_index[1]]
+        ringdown_in=ringdown
+    else:
+        R_pulse_time_in=candidate['R_pulse_time']
+        ringdown_in=candidate.get('ringdown',ringdown)
+    exp_dep_sched('a',R_amp_samples[preview_index[0]],R_pulse_time_in,ringdown_in,data,data_save,candidate)
+    exp_dep_sched('b',R_amp_samples[preview_index[0]],R_pulse_time_in,ringdown_in,data,data_save,candidate)
+    exp_dep_sched('c',R_amp_samples[preview_index[0]],R_pulse_time_in,ringdown_in,data,data_save,candidate)
     return None,None,None
 
 
@@ -1022,14 +1098,92 @@ Monitor_args = dict(ringdown   = 2*1e-6,
                     R_amp_points=41,
                     )
 
+#%% Readout_pulse_shape_full_optimization with photon pre-screen
 
+# The full optimization tests every R_amp x T_op pair below. It first runs the
+# photon pre-screen and starts hardware only for valid pairs.
+R_amp_list=[0.01,0.02,0.03,0.04,0.05]
+T_op_list=[200e-9,300e-9,400e-9,500e-9]
 
+use_ac_stark_calibration='Ac_info' in globals()
+if use_ac_stark_calibration:
+    # Ac_info is produced by the existing AC-Stark analysis cell above.
+    Ac_stark_photon_parameters=Readout_photon_parameters_from_ac_stark(Ac_info,
+                                                                         R_F=Ac_info['f_eff_bare'])
+    kappa=Ac_stark_photon_parameters['kappa']
+    delta_ge=Ac_stark_photon_parameters['delta_ge']
+    drive_scale=Ac_stark_photon_parameters['drive_scale']
+else:
+    # Replace these manual placeholders when AC-Stark calibration is unavailable.
+    kappa=2*np.pi*5e6
+    delta_ge=2*np.pi*2.5e6
+    drive_scale=2*np.pi*25e6
+
+n_max=40
+n_th=1
+time_step=1e-9
+# The search checks candidate durations in these increments.
+duration_step=1e-9
+pulse_type='Smooth_Square'
+pulse_shape_info=dict(beta=5,tau_edge=8e-9)
+
+Photon_simulation_args=dict(kappa=kappa,
+                            delta_ge=delta_ge,
+                            drive_scale=drive_scale,
+                            n_max=n_max,
+                            n_th=n_th,
+                            time_step=time_step,
+                            duration_step=duration_step,
+                            pulse_type=pulse_type,
+                            pulse_shape_info=pulse_shape_info,
+                            frequency_unit='rad/s')
+
+Photon_pre_screen_result=Readout_pulse_shape_photon_pre_screen(R_amp_list,
+                                                                 T_op_list,
+                                                                 Photon_simulation_args)
+valid_parameter_array=Photon_pre_screen_result['valid_parameter_array']
+print('valid_parameter_array = [[R_amp, R_pulse_time], ...]')
+print(valid_parameter_array)
 
 Raw_data_collect_rpsfo, Process_data_rpsfo, id_rpsfo= Readout_pulse_shape_full_optimization(Monitor_args,
-                                                                                            run   = True,
-                                                                                            q     = 'q0',
-                                                                                            Save = True,
+                                                                                            Photon_simulation_result=Photon_pre_screen_result,
+                                                                                            R_amp_list=R_amp_list,
+                                                                                            T_op_list=T_op_list,
+                                                                                            run=True,
+                                                                                            q='q0',
+                                                                                            Save=True,
                                                                                             Save_additional_args="PA_off")
+
+
+#%% Plot data: simulated photon evolution versus pulse-shaping experiment
+
+# This validation uses the existing Readout_pulse_shaping spectroscopy data.
+# The experiment must use the same readout amplitude, pulse duration, pulse
+# shape, and AC-Stark calibration as the simulation parameters above.
+plot_photon_simulation_validation = False
+Save_photon_simulation_validation = True
+photon_validation_time_offset=0 # Add pi_01_Du[q]/2 here if the spectroscopy-pulse centre is the desired time reference.
+if plot_photon_simulation_validation:
+    required_validation_data=('Raw_data_rpsh','result_rpsh','Ac_info')
+    missing_validation_data=[name for name in required_validation_data if name not in globals()]
+    if missing_validation_data:
+        raise RuntimeError('Run the AC-Stark and Readout_pulse_shaping cells first: '+', '.join(missing_validation_data))
+    photon_validation_time=np.asarray(Raw_data_rpsh.second_samples,dtype=float)+photon_validation_time_offset
+    Photon_validation_args=dict(Photon_simulation_args,
+                                T0=float(np.max(photon_validation_time)),
+                                store_trajectory=True)
+    photon_validation_result=Readout_pulse_shape_photon_filter(float(Raw_data_rpsh.add_kwargs['Stark_amp']),
+                                                                 float(Raw_data_rpsh.add_kwargs['Stark_Du']),
+                                                                 Photon_validation_args)
+    photon_validation_experiment=Analysis_engine().Readout_pulse_shaping_photon_number(result_rpsh,
+                                                                                          photon_validation_time,
+                                                                                          Ac_info)
+    fig_photon_validation,axis_photon_validation=Readout_photon_evolution_plot(photon_validation_result,
+                                                                                  Photon_validation_args,
+                                                                                  photon_validation_experiment)
+    if Save_photon_simulation_validation and id_rpsh is not None:
+        fig_photon_validation.savefig(Save_graph_path+'Readout_photon_simulation_validation_'+id_rpsh+'.png',
+                                      pad_inches=0.1,bbox_inches='tight',format='png',dpi=1000)
 
 
 #%% QND_fidelity -------------------------------------------------------------------------------------------------------------------------

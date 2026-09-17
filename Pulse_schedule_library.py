@@ -1,6 +1,7 @@
 
 from Hardware_setting import*
 from Fit_library import*
+from quantify_scheduler.operations.pulse_library import VoltageOffset
 #%% Digital processing
 
 def butter_lowpass(highcut, fs, order):
@@ -55,9 +56,7 @@ def DRAG_pulse(amp,Du,alpha,Delta,phase,port,clock):
 
     return DRAG
 
-def Smooth_square_pulse(amp,Du,port,clock):
-    beta = 5
-    tau_edge = 8e-9  
+def Smooth_square_pulse(amp,Du,port,clock,beta=5,tau_edge=8e-9):
     t = np.arange(0, Du, 1e-9)
     tc = Du/2
     t_rise = tc-(Du/2 - tau_edge)
@@ -69,8 +68,91 @@ def Smooth_square_pulse(amp,Du,port,clock):
     Sm_pulse = NumericalPulse(samples=Sm.tolist(), t_samples=t.tolist(), port=port, clock=clock)
     return Sm_pulse
 
+def add_Smooth_square_pulse(sche,amp,Du,port,clock,rel_time=0,ref_op=None,ref_pt="start",pulse_shape_info=None):
+    """Add a Smooth Square pulse without expanding a long plateau to samples.
+
+    The legacy ``Smooth_square_pulse`` represents every nanosecond of the
+    waveform as a NumericalPulse.  Qblox sequencers limit the total waveform
+    table to 16384 samples, so a long AC-Stark pulse (for example 100 us) cannot
+    be uploaded.  This helper preserves the same tanh edges with two short
+    numerical waveforms.  The long plateau is held by Qblox DC voltage-offset
+    instructions, so it does not occupy the AWG waveform table.
+
+    It returns the rising-edge operation, which is the reference for an
+    acquisition aligned to the pulse start.
+    """
+    if pulse_shape_info is None:
+        pulse_shape_info = {}
+    beta = float(pulse_shape_info.get('beta',5))
+    tau_edge = float(pulse_shape_info.get('tau_edge',8e-9))
+    sample_time = 1e-9
+    Du = float(Du)
+    if Du <= 0:
+        raise ValueError('Smooth_Square duration must be positive.')
+    if beta <= 0 or tau_edge <= 0:
+        raise ValueError('Smooth_Square beta and tau_edge must be positive.')
+
+    min_square_duration = 4*sample_time
+
+    # For short pulses, retain the original waveform exactly. Its sample count
+    # is small, and there is no hardware-valid plateau to split out.
+    if Du <= 4*tau_edge+min_square_duration:
+        operation = Smooth_square_pulse(amp,Du,port,clock,beta=beta,tau_edge=tau_edge)
+        return sche.add(operation,rel_time=rel_time,ref_op=ref_op,ref_pt=ref_pt)
+
+    edge_time = np.arange(0,2*tau_edge,sample_time)
+    rise_samples = 0.5*amp*(np.tanh(beta*(edge_time-tau_edge)/tau_edge)+1)
+    fall_samples = 0.5*amp*(1-np.tanh(beta*(edge_time-tau_edge)/tau_edge))
+    plateau_duration = Du-4*tau_edge
+
+    rise = sche.add(NumericalPulse(samples=rise_samples.tolist(),
+                                   t_samples=edge_time.tolist(),port=port,clock=clock),
+                    rel_time=rel_time,ref_op=ref_op,ref_pt=ref_pt)
+
+    # A long SquarePulse is also expanded into the Qblox AWG waveform table.
+    # In contrast, VoltageOffset changes the output level and uses sequencer
+    # instructions plus a wait, so the plateau duration adds no waveform
+    # samples.  Keep the on/off operations explicit: this guarantees that the
+    # output returns to zero before the falling edge and after the schedule.
+    offset_on = sche.add(VoltageOffset(offset_path_I=amp,offset_path_Q=0.0,
+                                       port=port,clock=clock),
+                         ref_op=rise,ref_pt="end")
+    plateau = sche.add(IdlePulse(duration=plateau_duration),
+                       ref_op=offset_on,ref_pt="start")
+    offset_off = sche.add(VoltageOffset(offset_path_I=0.0,offset_path_Q=0.0,
+                                        port=port,clock=clock),
+                          ref_op=plateau,ref_pt="end")
+    sche.add(NumericalPulse(samples=fall_samples.tolist(),
+                            t_samples=edge_time.tolist(),port=port,clock=clock),
+              ref_op=offset_off,ref_pt="start")
+    return rise
+
 def Spec_pulse(sche,amp,Du,q):
     return sche.add(SquarePulse(duration=Du,amp=amp, port=q+":mw", clock=q+".01"))
+
+
+_STARK_PULSE_TYPES = {"Square", "Smooth_Square", "Gaussian", "DRACHMA"}
+
+
+def resolve_stark_pulse_shape(
+    default_pulse_type: str,
+    default_shape_info: dict,
+    requested_pulse_type: str | None = None,
+    requested_shape_info: dict | None = None,
+) -> tuple[str, dict]:
+    """Resolve the waveform of the leading Stark/readout-drive pulse only."""
+    pulse_type = default_pulse_type if requested_pulse_type is None else requested_pulse_type
+    if pulse_type not in _STARK_PULSE_TYPES:
+        raise ValueError(
+            f"Unsupported Stark pulse type {pulse_type!r}. "
+            f"Choose one of {sorted(_STARK_PULSE_TYPES)}."
+        )
+
+    shape_info = default_shape_info if requested_shape_info is None else requested_shape_info
+    if pulse_type == "DRACHMA" and not {"kl", "X_eff"}.issubset(shape_info):
+        raise ValueError("DRACHMA Stark pulse requires 'kl' and 'X_eff' in Stark_pulse_shape_info.")
+    return pulse_type, shape_info
+
 
 def Stark_pulse(sche,amp,Du,q,ref_pulse_sche,freeDu,pulse_type='Square',pulse_shape_info={}):
     delay_c= -Du-freeDu
@@ -81,7 +163,7 @@ def Stark_pulse(sche,amp,Du,q,ref_pulse_sche,freeDu,pulse_type='Square',pulse_sh
     elif pulse_type=='DRACHMA':
         return sche.add(DRACHMA_two_state(amp,Du,pulse_shape_info['kl'],pulse_shape_info['X_eff'], port=q+":res",clock=q+".ro"),rel_time=delay_c,ref_op=ref_pulse_sche,ref_pt="start",)
     elif pulse_type=='Smooth_Square':
-        return sche.add(Smooth_square_pulse(amp,Du, port=q+":res",clock=q+".ro"),rel_time=delay_c,ref_op=ref_pulse_sche,ref_pt="start",)
+        return add_Smooth_square_pulse(sche,amp,Du,port=q+":res",clock=q+".ro",rel_time=delay_c,ref_op=ref_pulse_sche,ref_pt="start",pulse_shape_info=pulse_shape_info)
     else:
         raise TypeError ('Pulse_shape name error')
 
@@ -94,7 +176,7 @@ def Stark_pulse_2(sche,amp,Du,q,ref_pulse_sche,free_Du,pulse_type='Square',pulse
     elif pulse_type=='DRACHMA':
         return sche.add(DRACHMA_two_state(amp,Du,pulse_shape_info['kl'],pulse_shape_info['X_eff'], port=q+":res",clock=q+".ro"),rel_time=delay_c,ref_op=ref_pulse_sche,ref_pt="end",)
     elif pulse_type=='Smooth_Square':
-        return sche.add(Smooth_square_pulse(amp,Du, port=q+":res",clock=q+".ro"),rel_time=delay_c,ref_op=ref_pulse_sche,ref_pt="end",)
+        return add_Smooth_square_pulse(sche,amp,Du,port=q+":res",clock=q+".ro",rel_time=delay_c,ref_op=ref_pulse_sche,ref_pt="end",pulse_shape_info=pulse_shape_info)
     else:
         raise TypeError ('Pulse_shape name error')
     
@@ -272,7 +354,7 @@ def Y_pi_m(sche,pi_amp,pi_Du,q,pulse_type='Gaussian',pulse_shape_info={}):
         raise TypeError ('Pulse_shape name error')
 
 
-def Readout(sche,q,R_amp,R_duration,powerDep=False,pulse_type='Smooth_Square',pulse_shape_info={}):
+def Readout(sche,q,R_amp,R_duration,powerDep=False,pulse_type='Smooth_Square',pulse_shape_info={},compact_smooth_square=False):
     if powerDep is True:
         amp= R_amp
         Du= R_duration[q]
@@ -286,6 +368,8 @@ def Readout(sche,q,R_amp,R_duration,powerDep=False,pulse_type='Smooth_Square',pu
     elif pulse_type=='DRACHMA':
         return sche.add(DRACHMA_two_state(amp,Du,pulse_shape_info['kl'],pulse_shape_info['X_eff'], port=q+":res",clock=q+".ro"))
     elif pulse_type=='Smooth_Square':
+        if compact_smooth_square:
+            return add_Smooth_square_pulse(sche,amp,Du,port=q+":res",clock=q+".ro",pulse_shape_info=pulse_shape_info)
         return sche.add(Smooth_square_pulse(amp,Du, port=q+":res",clock=q+".ro"))
     else:
         raise TypeError ('Pulse_shape name error')
@@ -354,6 +438,10 @@ def Threshold_acquisition(sche,q,Exper_config_input,R_inte_delay,R_inte_duration
 def ConditionalReset(q,Exper_config_input,idle_time_reset,pi_amp,pi_Du,R_amp,R_duration,R_inte_delay,R_inte_duration,acq_index,acq_channel,pulse_type_xy='Gaussian',pulse_shape_info_xy={},pulse_type_r='Smooth_Square',pulse_shape_info_r={}):
     sched = Schedule("ConditionalReset")
     qubit= Exper_config_input.device.get_element(q)
+    # Keep feedback acquisition on a separate port-clock alias.  This backend
+    # cannot mix ThresholdedAcquisition with the final SSBIntegrationComplex
+    # acquisition on the same q.ro sequencer. The alias uses the same readout
+    # frequency as q.ro.
     sched.add_resource(ClockResource(q+".extral", freq=qubit.clock_freqs.readout()))
     #sched.add(IdlePulse(duration=idle_time_reset))
     if pulse_type_r=='Square':
@@ -869,6 +957,8 @@ def Readout_pulse_shaping_sche(
     Exper_config_input:any,
     Active_reset:bool,
     Active_reset_buffer_time:float,
+    Stark_pulse_type: str | None = None,
+    Stark_pulse_shape_info: dict | None = None,
     repetitions:int=1,    
 ) -> Schedule:
     
@@ -880,6 +970,12 @@ def Readout_pulse_shaping_sche(
     R_inte_delay  = Exper_config_input.Readout_data.R_inte_delay 
     pulse_type_r_given,pulse_shape_info_r_given= Exper_config_input.Readout_data.pulse_type[q],Exper_config_input.Readout_data.pulse_shape_info[q]
     pulse_type_xy_given, pulse_shape_info_xy_given= Exper_config_input.XY_data.pulse_type[q],Exper_config_input.XY_data.pulse_shape_info[q]
+    pulse_type_stark, pulse_shape_info_stark = resolve_stark_pulse_shape(
+        default_pulse_type=pulse_type_r_given,
+        default_shape_info=pulse_shape_info_r_given,
+        requested_pulse_type=Stark_pulse_type,
+        requested_shape_info=Stark_pulse_shape_info,
+    )
     
     sched = Schedule("Readout_pulse_shaping",repetitions=repetitions)
     sched.add_resource(ClockResource(name=q+".01", freq=frequencies.flat[0]))
@@ -891,12 +987,15 @@ def Readout_pulse_shaping_sche(
         else:
             sched.add(Reset(q))
         if pi_pulse_delay<0:
+            # Keep all pulses at non-negative absolute times. The later
+            # X_pi_p is intentionally back-aligned to the target pulse.
+            sched.add(IdlePulse(duration=abs(pi_pulse_delay)))
             delay_space= abs(pi_pulse_delay)
         else:
             delay_space=0
         sched.add(IdlePulse(duration=delay_space+Stark_Du+ring_down))
-        spec_pulse = Readout(sched,q,R_amp,R_duration,powerDep=False,pulse_type=pulse_type_r_given,pulse_shape_info=pulse_shape_info_r_given)
-        S= Stark_pulse(sched,Stark_amp,Stark_Du,q,spec_pulse,ring_down,pulse_type=pulse_type_r_given,pulse_shape_info=pulse_shape_info_r_given)
+        spec_pulse = Readout(sched,q,R_amp,R_duration,powerDep=False,pulse_type=pulse_type_r_given,pulse_shape_info=pulse_shape_info_r_given,compact_smooth_square=True)
+        S= Stark_pulse(sched,Stark_amp,Stark_Du,q,spec_pulse,ring_down,pulse_type=pulse_type_stark,pulse_shape_info=pulse_shape_info_stark)
         X_pi_p(sched,pi_amp,pi_Du,q,pulse_type=pulse_type_xy_given, pulse_shape_info=pulse_shape_info_xy_given,align_with_other_XY=True,align_target=S,rel_time=pi_pulse_delay)
         Integration(sched,q,R_inte_delay,R_integration,spec_pulse,acq_index=acq_idx,acq_channel=0,single_shot=False,get_trace=False,trace_recordlength=0)
         if Active_reset:
