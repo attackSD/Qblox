@@ -1330,13 +1330,38 @@ class TestReadoutPhotonValidationComposition(unittest.TestCase):
             "#%% Readout_pulse_shaping", 1
         )[0]
 
-        self.assertIn("pulse_filter_enabled = False", step_two_source)
-        self.assertIn("pulse_filter_R_pulse_time", step_two_source)
-        direct_source = step_two_source.split("if not pulse_filter_enabled:", 1)[1].split(
-            "else:", 1
-        )[0]
-        self.assertIn("pulse_filter_ringdown", direct_source)
-        self.assertNotIn("pulse_filter_T_op =", direct_source)
+        execution_start = step_two_source.index("if not pulse_filter_enabled:")
+        user_parameters = (
+            "pulse_filter_enabled",
+            "pulse_filter_q",
+            "pulse_filter_pulse_type",
+            "pulse_filter_pulse_shape_info",
+            "pulse_filter_time_step",
+            "pulse_filter_calibration_pulse_type",
+            "pulse_filter_R_amp",
+            "pulse_filter_R_pulse_time",
+            "pulse_filter_ringdown",
+            "pulse_filter_R_amp_list",
+            "pulse_filter_T_op_list",
+            "pulse_filter_n_max",
+            "pulse_filter_n_th",
+            "pulse_filter_duration_step",
+        )
+        for name in user_parameters:
+            assignments = [
+                offset
+                for offset, line in enumerate(step_two_source.splitlines(True))
+                if line.lstrip().startswith(name + " =")
+            ]
+            self.assertEqual(assignments, [min(assignments)], msg=name)
+            self.assertLess(
+                sum(len(line) for line in step_two_source.splitlines(True)[: assignments[0]]),
+                execution_start,
+                msg=name,
+            )
+        execution_source = step_two_source[execution_start:]
+        for name in user_parameters:
+            self.assertNotIn(name + " =", execution_source)
         self.assertIn("filter_enabled=False", step_two_source)
         self.assertIn("Visualize().Readout_photon_simulation(", step_two_source)
         self.assertIn("pulse_filter_R_amp_list", step_two_source)

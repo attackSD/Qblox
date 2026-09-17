@@ -975,14 +975,23 @@ pulse_filter_time_step = 1e-9
 # pulse waveform. None deterministically uses the configured readout pulse type.
 pulse_filter_calibration_pulse_type = None
 
+# Direct mode: filter=False
+pulse_filter_R_amp = None
+pulse_filter_R_pulse_time = 341e-9
+pulse_filter_ringdown = 159e-9
+
+# Filter mode: filter=True
+pulse_filter_R_amp_list = [0.05, 0.1]
+pulse_filter_T_op_list = [400e-9, 500e-9]
+pulse_filter_n_max = 40
+pulse_filter_n_th = 1
+pulse_filter_duration_step = 1e-9
+
+# Execution
 if not pulse_filter_enabled:
     # Model-validation mode: simulate and later measure exactly these pulse
     # parameters. The drive is off during ringdown. None uses
     # Exper_config.Readout_data.R_amp[pulse_filter_q].
-    pulse_filter_R_amp = None
-    pulse_filter_R_pulse_time = 341e-9
-    pulse_filter_ringdown = 159e-9
-
     pulse_filter_result = Readout_pulse_filter_from_ac_stark(
         q=pulse_filter_q,
         R_amp=pulse_filter_R_amp,
@@ -1015,12 +1024,6 @@ if not pulse_filter_enabled:
 else:
     # Parameter-screening mode: each R_amp x T_op pair searches for its
     # longest duration satisfying n_peak <= n_max and n_residual <= n_th.
-    pulse_filter_R_amp_list = [0.05, 0.1]
-    pulse_filter_T_op_list = [400e-9, 500e-9]
-    pulse_filter_n_max = 40
-    pulse_filter_n_th = 1
-    pulse_filter_duration_step = 1e-9
-
     pulse_filter_result = Readout_pulse_filter_from_ac_stark(
         q=pulse_filter_q,
         R_amp_list=pulse_filter_R_amp_list,
