@@ -1205,6 +1205,7 @@ if plot_photon_simulation_validation:
     fig_photon_validation,axis_photon_validation=Readout_photon_evolution_plot(photon_validation_result,
                                                                                   Photon_validation_args,
                                                                                   photon_validation_experiment)
+    plt.show()
     if Save_photon_simulation_validation and globals().get('id_rpsh') is not None:
         fig_photon_validation.savefig(Save_graph_path+'Readout_photon_simulation_validation_'+id_rpsh+'.png',
                                       pad_inches=0.1,bbox_inches='tight',format='png',dpi=1000)

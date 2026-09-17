@@ -214,6 +214,7 @@ class TestReadoutPhotonValidationComposition(unittest.TestCase):
         self.assertIn("pulse_type=photon_validation_calibration['actual_pulse_type']", validation_source)
         self.assertIn("pulse_shape_info=photon_validation_calibration['actual_pulse_shape_info']", validation_source)
         self.assertIn("globals().get('id_rpsh')", validation_source)
+        self.assertIn("plt.show()", validation_source)
 
 
 class TestSingleResonatorPhotonSimulation(unittest.TestCase):
