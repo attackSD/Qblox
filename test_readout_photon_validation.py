@@ -8,6 +8,7 @@ objects, so they cannot connect to Qblox hardware.
 import ast
 import contextlib
 from datetime import datetime
+import inspect
 import io
 from pathlib import Path
 from types import SimpleNamespace
@@ -236,12 +237,28 @@ def _load_selected_pulse_step_three_adapter(readout_pulse_shaping):
 
 def _load_readout_pulse_shaping(namespace):
     tree = _source_tree(READOUT_OPTIMIZATION)
+    delay_grid_resolver = _find_function(tree, "resolve_readout_pulse_shaping_delay_grid")
     function = _find_function(tree, "Readout_pulse_shaping")
     exec(
-        compile(ast.Module(body=[function], type_ignores=[]), str(READOUT_OPTIMIZATION), "exec"),
+        compile(
+            ast.Module(body=[delay_grid_resolver, function], type_ignores=[]),
+            str(READOUT_OPTIMIZATION),
+            "exec",
+        ),
         namespace,
     )
     return namespace["Readout_pulse_shaping"]
+
+
+def _load_readout_pulse_shaping_delay_grid_resolver():
+    tree = _source_tree(READOUT_OPTIMIZATION)
+    resolver = _find_function(tree, "resolve_readout_pulse_shaping_delay_grid")
+    namespace = {"np": np}
+    exec(
+        compile(ast.Module(body=[resolver], type_ignores=[]), str(READOUT_OPTIMIZATION), "exec"),
+        namespace,
+    )
+    return namespace["resolve_readout_pulse_shaping_delay_grid"]
 
 
 def _configs():
@@ -950,6 +967,7 @@ class TestSelectedPulseStepThreeIntegration(unittest.TestCase):
             xyf_start=3e9,
             xyf_end=3.1e9,
             pi_pulse_delay_time=500e-9,
+            delay_step=20e-9,
             run=False,
         )
 
@@ -961,6 +979,7 @@ class TestSelectedPulseStepThreeIntegration(unittest.TestCase):
         self.assertEqual(forwarded["Stark_pulse_type"], spec["pulse_type"])
         self.assertEqual(forwarded["Stark_pulse_shape_info"], spec["pulse_shape_info"])
         self.assertEqual(forwarded["q"], spec["q"])
+        self.assertEqual(forwarded["delay_step"], 20e-9)
         self.assertIs(forwarded["selected_pulse_spec"], spec)
 
     def test_direct_spec_is_accepted_and_mapped_exactly_to_step_three(self):
@@ -1043,7 +1062,7 @@ class TestSelectedPulseStepThreeIntegration(unittest.TestCase):
             xyf_start=3e9,
             xyf_end=3.1e9,
             pi_pulse_delay_time=500e-9,
-            delay_points=6,
+            delay_step=20e-9,
             f_points=3,
             run=False,
             q="q1",
@@ -1053,40 +1072,54 @@ class TestSelectedPulseStepThreeIntegration(unittest.TestCase):
         self.assertEqual(lo_calls, [])
         self.assertEqual(len(preview_calls), 1)
 
-    def test_qblox_compatible_delay_grids_are_accepted(self):
-        exper_config = SimpleNamespace(
-            device=object(),
-            XY_data=SimpleNamespace(pi_01_Du={"q1": 20e-9}),
+    def test_delay_step_derives_the_expected_point_count(self):
+        resolve_delay_grid = _load_readout_pulse_shaping_delay_grid_resolver()
+        for delay_step, expected_points in ((20e-9, 26), (4e-9, 126)):
+            with self.subTest(delay_step=delay_step):
+                resolved_step, resolved_points = resolve_delay_grid(
+                    500e-9,
+                    delay_step=delay_step,
+                    pre_meas_time=100e-9,
+                )
+                self.assertEqual(resolved_step, delay_step)
+                self.assertEqual(resolved_points, expected_points)
+
+    def test_legacy_delay_points_remain_supported_when_delay_step_is_absent(self):
+        resolve_delay_grid = _load_readout_pulse_shaping_delay_grid_resolver()
+        resolved_step, resolved_points = resolve_delay_grid(
+            500e-9,
+            delay_points=26,
+            pre_meas_time=100e-9,
         )
-        for delay_points in (26, 6):
-            with self.subTest(delay_points=delay_points):
-                preview_calls = []
-                readout_pulse_shaping = _load_readout_pulse_shaping(
-                    {
-                        "np": np,
-                        "Exper_config": exper_config,
-                        "Readout_pulse_shaping_sche": object(),
-                        "ManualParameter": lambda name: name,
-                        "pulse_preview": lambda *args: preview_calls.append(args),
-                    }
-                )
+        self.assertEqual(resolved_step, 20e-9)
+        self.assertEqual(resolved_points, 26)
 
-                result = readout_pulse_shaping(
-                    Stark_amp=0.1,
-                    Stark_Du=341e-9,
-                    ring_down=159e-9,
-                    xyf_LO=3.2e9,
-                    xyf_start=3e9,
-                    xyf_end=3.1e9,
-                    pi_pulse_delay_time=500e-9,
-                    delay_points=delay_points,
-                    f_points=3,
-                    run=False,
-                    q="q1",
-                )
+    def test_delay_step_and_legacy_delay_points_must_agree(self):
+        resolve_delay_grid = _load_readout_pulse_shaping_delay_grid_resolver()
+        with self.assertRaisesRegex(ValueError, "delay_step and delay_points are inconsistent"):
+            resolve_delay_grid(
+                500e-9,
+                delay_step=20e-9,
+                delay_points=6,
+                pre_meas_time=100e-9,
+            )
 
-                self.assertEqual(result, (None, None, None))
-                self.assertEqual(len(preview_calls), 1)
+    def test_invalid_delay_step_is_rejected(self):
+        resolve_delay_grid = _load_readout_pulse_shaping_delay_grid_resolver()
+        for delay_step, error_text in (
+                (5e-9, "not an integer multiple"),
+                (12e-9, "not an integer multiple of delay_step"),
+                (0.0, "finite and positive"),
+                (-4e-9, "finite and positive"),
+                (float("nan"), "finite and positive"),
+        ):
+            with self.subTest(delay_step=delay_step):
+                with self.assertRaisesRegex(ValueError, error_text):
+                    resolve_delay_grid(
+                        500e-9,
+                        delay_step=delay_step,
+                        pre_meas_time=100e-9,
+                    )
 
     def test_delay_points_less_than_two_is_rejected_clearly(self):
         exper_config = SimpleNamespace(
@@ -1135,7 +1168,7 @@ class TestSelectedPulseStepThreeIntegration(unittest.TestCase):
                 ring_down=159e-9,
                 xyf_LO=3.2e9,
                 pi_pulse_delay_time=500e-9,
-                delay_points=26,
+                delay_step=20e-9,
                 run=False,
                 q="q1",
             )
@@ -1181,7 +1214,7 @@ class TestSelectedPulseStepThreeIntegration(unittest.TestCase):
                 xyf_start=3e9,
                 xyf_end=3.1e9,
                 pi_pulse_delay_time=500e-9,
-                delay_points=101,
+                delay_step=5e-9,
                 f_points=3,
                 run=True,
                 q="q1",
@@ -1195,7 +1228,14 @@ class TestSelectedPulseStepThreeIntegration(unittest.TestCase):
         cell_start = source.index("#%% Readout_pulse_shaping")
         cell_end = source.index("#%% Plot data: Readout_pulse_shaping", cell_start)
         cell_source = source[cell_start:cell_end]
-        self.assertIn("pulse_shaping_delay_points = 26", cell_source)
+        self.assertIn("pulse_shaping_delay_step = 20e-9", cell_source)
+        self.assertNotIn("pulse_shaping_delay_points =", cell_source)
+        self.assertIn("derived delay_points", cell_source)
+
+    def test_step_three_api_exposes_delay_step(self):
+        readout_pulse_shaping = _load_readout_pulse_shaping({"np": np})
+        parameters = inspect.signature(readout_pulse_shaping).parameters
+        self.assertIn("delay_step", parameters)
 
     def test_readout_pulse_shaping_schedule_preserves_the_supplied_ringdown(self):
         schedule_tree = _source_tree(ROOT / "Pulse_schedule_library.py")
@@ -1254,7 +1294,7 @@ class TestSelectedPulseStepThreeIntegration(unittest.TestCase):
             xyf_start=3e9,
             xyf_end=3.1e9,
             pi_pulse_delay_time=500e-9,
-            delay_points=6,
+            delay_step=20e-9,
             f_points=3,
             run=True,
         )
@@ -1276,6 +1316,11 @@ class TestSelectedPulseStepThreeIntegration(unittest.TestCase):
             metadata["pulse_filter_calibration_pulse_type"],
             spec["calibration_pulse_type"],
         )
+        delay_samples = captured["mission"]["second_samples"]
+        positive_delay_samples = delay_samples[delay_samples >= 0]
+        np.testing.assert_allclose(positive_delay_samples, np.arange(26)*20e-9)
+        self.assertEqual(positive_delay_samples[0], 0.0)
+        self.assertEqual(positive_delay_samples[-1], 500e-9)
 
 
 class TestAcStarkPhotonScale(unittest.TestCase):

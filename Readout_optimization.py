@@ -1053,6 +1053,112 @@ else:
 
 #%% Readout_pulse_shaping -------------------------------------------------------------------------------------------------------------------------
 
+def resolve_readout_pulse_shaping_delay_grid(
+        pi_pulse_delay_time: float | None,
+        *,
+        delay_step: float | None = None,
+        delay_points: int | None = None,
+        pre_meas_time: float,
+):
+    """Validate Step-3 timing and return ``(delay_step, delay_points)``.
+
+    ``delay_step`` is authoritative when supplied.  ``delay_points`` remains
+    a validated legacy input for existing callers that do not supply a step.
+    """
+    qblox_timing_grid = 4e-9
+    timing_ratio_tolerance = 1e-9
+    try:
+        pi_pulse_delay_time = float(pi_pulse_delay_time)
+    except (TypeError, ValueError) as error:
+        raise ValueError(
+            "Invalid Step-3 delay grid: pi_pulse_delay_time must be finite and positive."
+        ) from error
+    if not np.isfinite(pi_pulse_delay_time) or pi_pulse_delay_time <= 0:
+        raise ValueError(
+            "Invalid Step-3 delay grid: pi_pulse_delay_time must be finite and positive."
+        )
+    if not np.isfinite(pre_meas_time) or pre_meas_time < 0:
+        raise ValueError(
+            "Invalid Step-3 delay grid: pre_meas_time must be finite and non-negative."
+        )
+    pre_meas_time_ratio = pre_meas_time/qblox_timing_grid
+    if not np.isclose(
+            pre_meas_time_ratio,
+            np.rint(pre_meas_time_ratio),
+            rtol=0,
+            atol=timing_ratio_tolerance,
+    ):
+        raise ValueError(
+            "Invalid Step-3 delay grid: "
+            f"pre_meas_time={pre_meas_time*1e9:g} ns must be an integer multiple "
+            "of the Qblox 4 ns timing grid."
+        )
+
+    if delay_step is not None:
+        try:
+            delay_step = float(delay_step)
+        except (TypeError, ValueError) as error:
+            raise ValueError(
+                "Invalid Step-3 delay grid: delay_step must be finite and positive."
+            ) from error
+        if not np.isfinite(delay_step) or delay_step <= 0:
+            raise ValueError(
+                "Invalid Step-3 delay grid: delay_step must be finite and positive."
+            )
+        delay_step_ratio = delay_step/qblox_timing_grid
+        if not np.isclose(
+                delay_step_ratio,
+                np.rint(delay_step_ratio),
+                rtol=0,
+                atol=timing_ratio_tolerance,
+        ):
+            raise ValueError(
+                "Invalid Step-3 delay grid: "
+                f"delay_step={delay_step*1e9:g} ns is not an integer multiple "
+                "of the Qblox 4 ns timing grid."
+            )
+        interval_count = pi_pulse_delay_time/delay_step
+        if not np.isclose(
+                interval_count,
+                np.rint(interval_count),
+                rtol=0,
+                atol=timing_ratio_tolerance,
+        ):
+            raise ValueError(
+                "Invalid Step-3 delay grid: "
+                f"pi_pulse_delay_time={pi_pulse_delay_time*1e9:g} ns is not an "
+                f"integer multiple of delay_step={delay_step*1e9:g} ns."
+            )
+        derived_delay_points = int(np.rint(interval_count)) + 1
+        if delay_points is not None and delay_points != derived_delay_points:
+            raise ValueError(
+                "Invalid Step-3 delay grid: delay_step and delay_points are inconsistent; "
+                f"delay_step derives {derived_delay_points} points, not {delay_points}."
+            )
+        return delay_step, derived_delay_points
+
+    if isinstance(delay_points, bool) or not isinstance(delay_points, (int, np.integer)) or delay_points < 2:
+        raise ValueError(
+            "Invalid Step-3 delay grid: delay_points must be an integer greater than or equal to 2."
+        )
+    delay_step = pi_pulse_delay_time/(delay_points-1)
+    delay_step_ratio = delay_step/qblox_timing_grid
+    if not np.isclose(
+            delay_step_ratio,
+            np.rint(delay_step_ratio),
+            rtol=0,
+            atol=timing_ratio_tolerance,
+    ):
+        raise ValueError(
+            "Invalid Step-3 delay grid: "
+            f"pi_pulse_delay_time={pi_pulse_delay_time*1e9:g} ns and "
+            f"delay_points={delay_points} produce delay_step={delay_step*1e9:g} ns, "
+            "which is not compatible with the Qblox 4 ns timing grid. "
+            "The delay step must be an integer multiple of 4 ns."
+        )
+    return delay_step, delay_points
+
+
 def Readout_pulse_shaping_from_selected_pulse_spec(
         selected_pulse_spec: dict | None,
         *,
@@ -1061,7 +1167,8 @@ def Readout_pulse_shaping_from_selected_pulse_spec(
         xyf_end: float = 4.2e9,
         pi_pulse_delay_time: float | None = None,
         n_avg: int = 1000,
-        delay_points: int = 11,
+        delay_step: float | None = None,
+        delay_points: int | None = None,
         f_points: int = 201,
         Active_reset: bool = False,
         Active_reset_buffer_time: float = 3*1e-6,
@@ -1143,6 +1250,7 @@ def Readout_pulse_shaping_from_selected_pulse_spec(
         xyf_end=xyf_end,
         pi_pulse_delay_time=pi_pulse_delay_time,
         n_avg=n_avg,
+        delay_step=delay_step,
         delay_points=delay_points,
         f_points=f_points,
         Active_reset=Active_reset,
@@ -1160,7 +1268,7 @@ def Readout_pulse_shaping_from_selected_pulse_spec(
 def Readout_pulse_shaping(Stark_amp:float,Stark_Du:float,ring_down:float,
                           xyf_LO:float,xyf_start:float=4e9,xyf_end:float=4.2e9,
                           pi_pulse_delay_time:float=None,
-                          n_avg:int=1000,delay_points:int=11,f_points:int=201,Active_reset:bool=False,Active_reset_buffer_time:float=3*1e-6,run:bool=True,q:str='q0',Save:bool=False,Save_additional_args:str='',
+                          n_avg:int=1000,delay_step:float|None=None,delay_points:int|None=None,f_points:int=201,Active_reset:bool=False,Active_reset_buffer_time:float=3*1e-6,run:bool=True,q:str='q0',Save:bool=False,Save_additional_args:str='',
                           Stark_pulse_type: str | None = None,Stark_pulse_shape_info: dict | None = None,
                           selected_pulse_spec: dict | None = None):
     save_time_info={}
@@ -1168,55 +1276,14 @@ def Readout_pulse_shaping(Stark_amp:float,Stark_Du:float,ring_down:float,
     freq = ManualParameter(name="Frequency")
     pi_pulse_delay = ManualParameter(name="pi_pulse_delay")
     pre_meas_time= Exper_config.XY_data.pi_01_Du[q]*5
-    qblox_timing_grid = 4e-9
-    if isinstance(delay_points, bool) or not isinstance(delay_points, (int, np.integer)) or delay_points < 2:
-        raise ValueError(
-            "Invalid Step-3 delay grid: delay_points must be an integer greater than or equal to 2."
-        )
-    try:
-        pi_pulse_delay_time = float(pi_pulse_delay_time)
-    except (TypeError, ValueError) as error:
-        raise ValueError(
-            "Invalid Step-3 delay grid: pi_pulse_delay_time must be finite and positive."
-        ) from error
-    if not np.isfinite(pi_pulse_delay_time) or pi_pulse_delay_time <= 0:
-        raise ValueError(
-            "Invalid Step-3 delay grid: pi_pulse_delay_time must be finite and positive."
-        )
-    if not np.isfinite(pre_meas_time) or pre_meas_time < 0:
-        raise ValueError(
-            "Invalid Step-3 delay grid: pre_meas_time must be finite and non-negative."
-        )
-    delay_step = pi_pulse_delay_time/(delay_points-1)
-    delay_step_ratio = delay_step/qblox_timing_grid
-    pre_meas_time_ratio = pre_meas_time/qblox_timing_grid
-    delay_step_on_grid = np.isclose(delay_step_ratio, np.rint(delay_step_ratio), rtol=0, atol=1e-9)
-    pre_meas_time_on_grid = np.isclose(pre_meas_time_ratio, np.rint(pre_meas_time_ratio), rtol=0, atol=1e-9)
-    if not delay_step_on_grid or not pre_meas_time_on_grid:
-        nearby_points = []
-        for candidate_points in range(2, max(delay_points + 129, 129)):
-            candidate_step = pi_pulse_delay_time/(candidate_points-1)
-            candidate_ratio = candidate_step/qblox_timing_grid
-            if np.isclose(candidate_ratio, np.rint(candidate_ratio), rtol=0, atol=1e-9):
-                nearby_points.append(candidate_points)
-        nearby_points = sorted(nearby_points, key=lambda points: abs(points-delay_points))[:3]
-        message = (
-            "Invalid Step-3 delay grid: "
-            f"pi_pulse_delay_time={pi_pulse_delay_time*1e9:g} ns and "
-            f"delay_points={delay_points} produce delay_step={delay_step*1e9:g} ns, "
-            "which is not compatible with the Qblox 4 ns timing grid. "
-            "The delay step must be an integer multiple of 4 ns."
-        )
-        if not pre_meas_time_on_grid:
-            message += (
-                f" pre_meas_time={pre_meas_time*1e9:g} ns must also be an integer "
-                "multiple of 4 ns."
-            )
-        if nearby_points:
-            message += " Nearby valid delay_points: " + ", ".join(map(str, nearby_points)) + "."
-        raise ValueError(message)
+    delay_step, delay_points = resolve_readout_pulse_shaping_delay_grid(
+        pi_pulse_delay_time,
+        delay_step=delay_step,
+        delay_points=delay_points,
+        pre_meas_time=pre_meas_time,
+    )
     f01_samples = np.linspace(xyf_start,xyf_end,f_points)
-    delay_samples = np.hstack([np.arange(-pre_meas_time,0,pi_pulse_delay_time/(delay_points-1)),np.linspace(0,pi_pulse_delay_time,delay_points)])
+    delay_samples = np.hstack([np.arange(-pre_meas_time,0,delay_step),np.linspace(0,pi_pulse_delay_time,delay_points)])
     spec_sched_kwargs =dict(pi_pulse_delay= pi_pulse_delay,
                             Stark_amp=Stark_amp,
                             Stark_Du= Stark_Du,
@@ -1302,13 +1369,19 @@ pulse_shaping_xyf_LO = 3.2e9
 pulse_shaping_xyf_start = 3e9
 pulse_shaping_xyf_end = 3.1e9
 pulse_shaping_pi_pulse_delay_time = selected_pulse_spec["T_op"]
+pulse_shaping_delay_step = 20e-9
 pulse_shaping_n_avg = 50
-pulse_shaping_delay_points = 26
 pulse_shaping_f_points = 301
 pulse_shaping_Active_reset = True
 pulse_shaping_Active_reset_buffer_time = 5e-6
 pulse_shaping_Save = True
 pulse_shaping_Save_additional_args = "PA_off"
+
+pulse_shaping_delay_step, pulse_shaping_derived_delay_points = resolve_readout_pulse_shaping_delay_grid(
+    pulse_shaping_pi_pulse_delay_time,
+    delay_step=pulse_shaping_delay_step,
+    pre_meas_time=Exper_config.XY_data.pi_01_Du[selected_pulse_spec["q"]]*5,
+)
 
 print("Step 3 pulse sent to hardware:")
 print("q =", selected_pulse_spec["q"])
@@ -1321,7 +1394,8 @@ print("Step 3 spectroscopy settings:")
 print("xyf_LO =", pulse_shaping_xyf_LO)
 print("xyf_start =", pulse_shaping_xyf_start)
 print("xyf_end =", pulse_shaping_xyf_end)
-print("delay_points =", pulse_shaping_delay_points)
+print("delay_step [ns] =", pulse_shaping_delay_step*1e9)
+print("derived delay_points =", pulse_shaping_derived_delay_points)
 print("f_points =", pulse_shaping_f_points)
 print("n_avg =", pulse_shaping_n_avg)
 print("Active_reset =", pulse_shaping_Active_reset)
@@ -1333,7 +1407,7 @@ Raw_data_rpsh, Process_data_rpsh, id_rpsh = Readout_pulse_shaping_from_selected_
     xyf_end=pulse_shaping_xyf_end,
     pi_pulse_delay_time=pulse_shaping_pi_pulse_delay_time,
     n_avg=pulse_shaping_n_avg,
-    delay_points=pulse_shaping_delay_points,
+    delay_step=pulse_shaping_delay_step,
     f_points=pulse_shaping_f_points,
     Active_reset=pulse_shaping_Active_reset,
     Active_reset_buffer_time=pulse_shaping_Active_reset_buffer_time,
